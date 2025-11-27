@@ -9,41 +9,90 @@
 - name: Enterprise_linux_OS_install - Check SELinux status
   command: getenforce
   register: selinux_status
+  changed_when: false
 
 - name: Enterprise_linux_OS_install - Set SELinux to permissive mode if it is enforcing
-  ansible.posix.selinux:
-    policy: targeted
-    state: permissive
+  command: setsebool -P httpd_can_network_connect 1
   when: selinux_status['stdout'] == "Enforcing"
+
+- name: Enterprise_linux_OS_install - Check if Stream RPM is already installed
+  ansible.builtin.stat:
+    path: /opt/stream
+  register: stream_installed
 
 - name: Enterprise_linux_OS_install - Temporary directory creation
   ansible.builtin.tempfile:
     state: directory
     prefix: stream_
   register: stream_temp_install_directory
+  when: not stream_installed.stat.exists
 
 - name: Enterprise_linux_OS_install - Download Stream's rpm
   ansible.builtin.get_url:
     url: "{{ stream_pkg_uri }}"
     dest: "{{ stream_temp_install_directory['path'] }}"
-    username: "{{ sonatype_username }}"
-    password: '{{ sonatype_pwd }}'
+    username: "{{ stream_repository_username }}"
+    password: '{{ stream_repository_password }}'
+  when: not stream_installed.stat.exists
 
 - name: Enterprise_linux_OS_install - Install Stream's rpm
   ansible.builtin.yum:
     name: "{{ [ stream_temp_install_directory['path'], (stream_pkg_uri | basename) ] | path_join }}"
     state: present
     disable_gpg_check: yes
-  become: yes
+  become: true
+  when: not stream_installed.stat.exists
 
-- name: Enterprise_linux_OS_install - Download mongodb-mongosh RPM
+- name: Enterprise_linux_OS_install - Check if Tinkey is already installed
+  ansible.builtin.stat:
+    path: /opt/stream/sbin/tinkey
+  register: tinkey_installed
+
+- name: Enterprise_linux_OS_install - Create temp directory for Tinkey
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: stream_tinkey_
+  register: stream_tinkey_temp_directory
+  when: not tinkey_installed.stat.exists
+
+- name: Enterprise_linux_OS_install - Download Tinkey RPM
   ansible.builtin.get_url:
-    url: "{{ mongodb_org_repo_uri }}"
-    dest: "{{ [ stream_temp_install_directory['path'], (mongodb_org_repo_uri | basename) ] | path_join }}"
+    url: "{{ stream_tinkey_pkg_uri }}"
+    dest: "{{ [ stream_tinkey_temp_directory['path'], (stream_tinkey_pkg_uri | basename) ] | path_join }}"
+    username: "{{ stream_repository_username }}"
+    password: '{{ stream_repository_password }}'
+  when: not tinkey_installed.stat.exists
 
-- name: Enterprise_linux_OS_install - Install MongoDB RPMs
+- name: Enterprise_linux_OS_install - Install Tinkey RPM
   ansible.builtin.yum:
-    name: "{{ [ stream_temp_install_directory['path'], (mongodb_org_repo_uri | basename) ] | path_join }}"
+    name: "{{ [ stream_tinkey_temp_directory['path'], (stream_tinkey_pkg_uri | basename) ] | path_join }}"
     state: present
     disable_gpg_check: yes
     skip_broken: yes
+  when: not tinkey_installed.stat.exists
+
+- name: Enterprise_linux_OS_install - Check if mongosh is already installed
+  ansible.builtin.stat:
+    path: /usr/bin/mongosh
+  register: mongosh_installed
+
+- name: Enterprise_linux_OS_install - Create temp directory for mongosh
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: stream_mongosh_
+  register: stream_mongosh_temp_directory
+  when: not mongosh_installed.stat.exists
+
+- name: Enterprise_linux_OS_install - Download mongodb-mongosh RPM
+  ansible.builtin.get_url:
+    url: "{{ stream_mongodb_shell_package_uri }}"
+    dest: "{{ [ stream_mongosh_temp_directory['path'], (stream_mongodb_shell_package_uri | basename) ] | path_join }}"
+  when: not mongosh_installed.stat.exists
+
+- name: Enterprise_linux_OS_install - Install Mongosh RPMs
+  ansible.builtin.yum:
+    name: "{{ [ stream_mongosh_temp_directory['path'], (stream_mongodb_shell_package_uri | basename) ] | path_join }}"
+    state: present
+    disable_gpg_check: yes
+    skip_broken: yes
+  when: not mongosh_installed.stat.exists

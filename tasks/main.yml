@@ -1,16 +1,40 @@
 ---
 
+- name: Main - Set stream_hostname_node to current inventory hostname
+  ansible.builtin.set_fact:
+    stream_hostname_node: "{{ inventory_hostname }}"
+
+- name: Main - Find node number in stream_nodes list
+  ansible.builtin.set_fact:
+    node_number: "{{ idx }}"
+  loop: "{{ stream_nodes }}"
+  loop_control:
+    index_var: idx
+  when: 
+    - item.hostname == inventory_hostname
+    - node_number is not defined
+
+- name: Main - Fail if node not found
+  ansible.builtin.fail:
+    msg: "Could not find {{ inventory_hostname }} in stream_nodes list"
+  when: node_number is not defined
+
+- name: Main - Show configuration
+  ansible.builtin.debug:
+    msg: "Node configured as {{ stream_hostname_node }} with index {{ node_number }}"
+
 - name: Installation for Enterprise Linux OS
   include_tasks: enterprise_linux_OS_install.yml
 
 - name: Generate and/or config the Nginx certs
   include_tasks: nginx_certs.yml
 
-#- name: Configure the firewalld's configuration, mainly for testing purposes
-#  include_tasks: firewall_config.yml
-
 - name: Edit config files
   include_tasks: config.yml
 
+- name: Configure firewall
+  include_tasks: firewall.yml
+  when: stream_configure_firewall | default(true)
+  
 - name: Launch Stream and its necessary services
   include_tasks: launching.yml

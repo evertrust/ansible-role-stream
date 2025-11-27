@@ -1,0 +1,69 @@
+---
+
+- name: Uninstall Stream
+  hosts: stream_cluster
+  become: true
+  gather_facts: true
+  
+  tasks:
+    - name: Stop Stream service
+      ansible.builtin.systemd:
+        name: stream
+        state: stopped
+      ignore_errors: yes
+    
+    - name: Stop nginx service
+      ansible.builtin.systemd:
+        name: nginx
+        state: stopped
+      ignore_errors: yes
+    
+    - name: Stop postfix service
+      ansible.builtin.systemd:
+        name: postfix
+        state: stopped
+      ignore_errors: yes
+    
+    - name: Remove Stream RPM
+      ansible.builtin.yum:
+        name: stream
+        state: absent
+    
+    - name: Remove Tinkey RPM
+      ansible.builtin.yum:
+        name: tinkey
+        state: absent
+    
+    - name: Remove Stream directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /opt/stream
+        - /etc/default/stream
+        - /etc/nginx/conf.d/stream.conf
+        - /etc/nginx/ssl/stream.key
+        - /etc/nginx/ssl/stream.pem
+        - /etc/nginx/ssl/stream.csr
+        - /etc/nginx/ssl/stream-chain.pem
+    
+    - name: Remove Stream entries from /etc/hosts
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: "{{ item }}"
+        state: absent
+      loop:
+        - "stream-node"
+        - "mongodb"
+    
+    - name: Remove firewall rules
+      ansible.posix.firewalld:
+        port: "{{ item }}"
+        permanent: yes
+        state: disabled
+        immediate: yes
+      loop:
+        - 443/tcp
+        - 7626/tcp
+        - 17355/tcp
+      ignore_errors: yes

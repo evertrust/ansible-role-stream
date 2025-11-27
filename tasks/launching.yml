@@ -6,7 +6,7 @@
     state: started
     enabled: yes
 
-- name: Launching - Start Horizon service
+- name: Launching - Start Stream service
   ansible.builtin.systemd:
     name: stream
     state: started

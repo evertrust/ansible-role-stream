@@ -1,0 +1,128 @@
+---
+
+driver:
+  name: docker
+
+platforms:
+  # Stream application nodes, make as many as needed, this is only the default configuration for testing with Molecule
+  - name: stream-node1
+    image: geerlingguy/docker-rockylinux9-ansible:latest
+    command: ""
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    cgroupns_mode: host
+    privileged: true
+    pre_build_image: true
+    networks:
+      - name: stream-network
+    published_ports:
+      - "9001:9000"
+    groups:
+      - stream_nodes
+
+  - name: stream-node2
+    image: geerlingguy/docker-rockylinux9-ansible:latest
+    command: ""
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    cgroupns_mode: host
+    privileged: true
+    pre_build_image: true
+    networks:
+      - name: stream-network
+    published_ports:
+      - "9002:9000"
+    groups:
+      - stream_nodes
+
+  # MongoDB database server
+  - name: mongodb-database
+    image: mongo:8.0
+    command: mongod --bind_ip_all
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: evertrust123
+    networks:
+      - name: stream-network
+    published_ports:
+      - "27017:27017"
+    groups:
+      - mongodb
+
+provisioner:
+  name: ansible
+  connection_options:
+    ansible_connection: docker
+  config_options:
+    defaults:
+      host_key_checking: false
+      callbacks_enabled: profile_tasks, timer
+      stdout_callback: default
+      result_format: yaml
+  inventory:
+    host_vars:
+      stream-node1:
+        ansible_connection: docker
+      stream-node2:
+        ansible_connection: docker
+      mongodb-database:
+        ansible_connection: docker
+    group_vars:
+      all:
+        # Stream secret keys
+        stream_play_http_secret_key: "CHANGE_THIS_play_http_secret_key"
+        stream_default_ssv_key: "CHANGE_THIS_default_ssv_key"
+        stream_event_seal_secret: "CHANGE_THIS_event_seal_secret"
+
+        # Stream package installation
+        stream_version: 2.1.5-1
+        stream_pkg_uri: "https://repo.evertrust.io/repository/stream-rpm/stream-{{ stream_version }}.noarch.rpm"
+        stream_repository_username: "CHANGE_THIS_repository_username"
+        stream_repository_password: "CHANGE_THIS_repository_password"
+
+        # Tinkey installation
+        stream_tinkey_version: 1.12.0.1-1
+        stream_tinkey_pkg_uri: "https://repo.evertrust.io/repository/tinkey-rpm/tinkey-{{ stream_tinkey_version }}.noarch.rpm" #please check on the repo for the version, as it could be x86_64 or aarch64
+
+        # Licence configuration
+        stream_licence_src_path: "{{ playbook_dir }}/files/stream.lic"
+
+        # MongoDB configuration
+        stream_mongodb_uri: "mongodb://admin:evertrust123@mongodb-database:27017/stream?authSource=admin"
+        stream_mongodb_hostname: mongodb-database
+        stream_mongodb_ip: mongodb-database
+
+        # Cluster nodes configuration
+        stream_nodes:
+          - hostname: stream-node1
+            ip: stream-node1
+          #- hostname: stream-node2
+          #  ip: stream-node2
+
+        # Pekko/Akka cluster communication ports
+        stream_pekko_discovery_port: 7626
+        stream_pekko_artery_port: 17355
+        stream_internal_api_port: 9000
+
+        # Load balancer configuration
+        stream_use_load_balancer: false
+        stream_load_balancer_hostname: load_balancer
+        stream_load_balancer_ip: load_balancer
+
+verifier:
+  name: ansible
+
+scenario:
+  name: default
+  test_sequence:
+    - dependency
+    - cleanup
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - cleanup
+    - destroy

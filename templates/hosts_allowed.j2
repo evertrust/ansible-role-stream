@@ -1,5 +1,18 @@
-# Define custom configuration for play/akka/mongo/stream here
-play.filters.hosts.allowed.4="{{ stream_hostname_node1 }}"
-play.filters.hosts.allowed.5="{{ stream_hostname_node2 }}"
-play.filters.hosts.allowed.6="{{ stream_hostname_node3 }}"
-play.filters.hosts.allowed.7="{{ load_balancer_hostname }}"
+{% set start_index = 4 %}
+{% for node in stream_nodes %}
+play.filters.hosts.allowed.{{ start_index + loop.index0 }}="{{ node.hostname }}"
+{% endfor %}
+{% if stream_use_load_balancer | default(false) %}
+play.filters.hosts.allowed.{{ start_index + stream_nodes | length }}="{{ stream_load_balancer_hostname }}"
+
+{% endif %}
+
+# Akka cluster split-brain resolver configuration
+{% if stream_nodes | length > 1 %}
+akka.cluster.split-brain-resolver {
+    active-strategy = "lease-majority"
+    lease-majority {
+      lease-implementation = "lease.mongo"
+    }
+}
+{% endif %}

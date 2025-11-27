@@ -1,4 +1,32 @@
 ---
+
+- name: Config - Check if Stream is installed
+  ansible.builtin.stat:
+    path: /opt/stream
+  register: stream_check
+
+- name: Config - Fail if Stream not installed
+  ansible.builtin.fail:
+    msg: |
+      Stream is not installed! The /opt/stream directory does not exist.
+      This usually means the Stream RPM installation failed.
+      Please check:
+      1. Repository credentials are correct (stream_repository_username/password)
+      2. The RPM download succeeded
+      3. The RPM installation completed
+      Check the previous task output for errors.
+  when: not stream_check.stat.exists
+
+- name: Config - Ensure Stream directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - /opt/stream/etc
+    - /opt/stream/var/log
+    - /opt/stream/var/run
+
 - name: Config - Symlink
   file:
     src: /opt/stream/etc/stream-httpd.conf
@@ -6,58 +34,135 @@
     state: link
     force: yes
 
-- name: Config - Update licence
+- name: Config - Check if licence file source exists
+  ansible.builtin.stat:
+    path: "{{ stream_licence_src_path }}"
+  register: licence_file_check
+  delegate_to: localhost
+  become: false
+  when: 
+    - stream_licence_src_path is defined
+    - stream_licence_src_path != ""
+    - stream_licence_src_path != "path_to_your_licence_file"
+
+- name: Config - Fail if licence file not found
+  ansible.builtin.fail:
+    msg: |
+      Licence file not found at: {{ stream_licence_src_path }}
+      Please provide a valid Stream licence file by either:
+      1. Setting STREAM_LICENCE_PATH environment variable
+      2. Setting stream_licence_src_path in your configuration
+      3. Placing the licence file at the specified path
+  when: 
+    - stream_licence_src_path is defined
+    - stream_licence_src_path != ""
+    - stream_licence_src_path != "path_to_your_licence_file"
+    - licence_file_check.stat is defined
+    - not (licence_file_check.stat.exists | default(false))
+
+- name: Config - Copy licence from source file
   ansible.builtin.copy:
     src: "{{ stream_licence_src_path }}"
     dest: "{{ stream_licence_dest_path }}"
+    mode: '0644'
+  when: 
+    - stream_licence_src_path is defined
+    - stream_licence_src_path != ""
+    - stream_licence_src_path != "path_to_your_licence_file"
+    - licence_file_check.stat is defined
+    - licence_file_check.stat.exists | default(false)
+
+- name: Config - Fail if no licence path configured
+  ansible.builtin.fail:
+    msg: |
+      No licence file path configured!
+      Please provide a Stream licence file by setting:
+      - STREAM_LICENCE_PATH environment variable, or
+      - stream_licence_src_path in mandatory_vars.yml
+  when: 
+    - stream_licence_src_path is not defined or stream_licence_src_path == "" or stream_licence_src_path == "path_to_your_licence_file"
+
+- name: Config - Add stream nodes to /etc/hosts (non-Docker)
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    block: |
+      {% for node in stream_nodes %}
+      {{ node.ip }} {{ node.hostname }}
+      {% endfor %}
+      {{ stream_mongodb_ip }} {{ stream_mongodb_hostname }}
+    marker: "# {mark} ANSIBLE MANAGED BLOCK - Stream Cluster"
+    create: no
+    unsafe_writes: yes
+  when: ansible_virtualization_type != "docker"
+
+- name: Config - Add hosts for Docker environment
+  ansible.builtin.shell: |
+    {% for node in stream_nodes %}
+    grep -q "{{ node.hostname }}" /etc/hosts || echo "{{ node.ip }} {{ node.hostname }}" >> /etc/hosts
+    {% endfor %}
+    grep -q "{{ stream_mongodb_hostname }}" /etc/hosts || echo "{{ stream_mongodb_ip }} {{ stream_mongodb_hostname }}" >> /etc/hosts
+  args:
+    executable: /bin/bash
+  when: ansible_virtualization_type == "docker"
+  changed_when: false
 
 - name: Config - File creation /etc/default/stream
   ansible.builtin.template:
-    src: "{{ path_to_template_default_stream }}"
-    dest: "{{ path_to_default_stream }}"
+    src: "../templates/{{ stream_template_default_stream }}"
+    dest: "{{ stream_path_to_default_stream }}"
 
 - name: Config - Update hosts allowed
   ansible.builtin.template:
-    src: "{{ path_to_template_hosts_allowed }}"
-    dest: "{{ path_to_hosts_allowed }}"
-    
+    src: "../templates/{{ stream_template_hosts_allowed }}"
+    dest: "{{ stream_path_to_hosts_allowed }}"
+
 - name: Config - Update http.conf
   ansible.builtin.template:
-    src: "{{ path_to_template_http_conf }}"
-    dest: "{{ path_to_stream_http_conf }}"
+    src: "../templates/{{ stream_template_http_conf }}"
+    dest: "{{ stream_path_to_stream_http_conf }}"
 
 - name: Config - Update https.conf
   ansible.builtin.template:
-    src: "{{ path_to_template_https_conf }}"
-    dest: "{{ path_to_stream_https_conf }}"
+    src: "../templates/{{ stream_template_https_conf }}"
+    dest: "{{ stream_path_to_stream_https_conf }}"
 
-- name: Nginx_certs - Flush handlers
+- name: Config - Flush handlers
   ansible.builtin.meta: flush_handlers
 
 - name: Config - Generate the tink key on node 1
-  shell: /opt/stream/sbin/tinkey generate-keyset --out=/opt/stream/etc/stream.keyset > /opt/stream/etc/stream.keyset
+  shell: /opt/evertrust/tinkey/bin/tinkey create-keyset --key-template AES256_GCM --out=/opt/stream/etc/stream.keyset
   args:
     creates: /opt/stream/etc/stream.keyset
-  when: inventory_hostname == "{{ stream_hostname_node1 }}"
+  when: 
+    - inventory_hostname == stream_nodes[0].hostname
+    - stream_nodes | length > 1
 
 - name: Config - Copy keyset file content on control node
   ansible.builtin.slurp:
     src: /opt/stream/etc/stream.keyset
   register: stream_keyset
-  when: inventory_hostname == "{{ stream_hostname_node1 }}"
+  when: 
+    - inventory_hostname == stream_nodes[0].hostname
+    - stream_nodes | length > 1
   run_once: true
 
 - name: Config - Distribute the file to other nodes
   ansible.builtin.copy:
-    content: "{{ (stream_keyset['content'] | b64decode) }}"
+    content: "{{ hostvars[stream_nodes[0].hostname]['stream_keyset']['content'] | b64decode }}"
     dest: "/opt/stream/etc/stream.keyset"
-  when: inventory_hostname != "{{ stream_hostname_node1 }}"
+  when: 
+    - inventory_hostname != stream_nodes[0].hostname
+    - stream_nodes | length > 1
 
-- name: Config - Set permissions and ownership of these files
+- name: Config - Generate keyset for standalone node
+  shell: /opt/evertrust/tinkey/bin/tinkey create-keyset --key-template AES256_GCM --out=/opt/stream/etc/stream.keyset
+  args:
+    creates: /opt/stream/etc/stream.keyset
+  when: stream_nodes | length == 1
+
+- name: Config - Set permissions and ownership of keyset file
   ansible.builtin.file:
     path: "/opt/stream/etc/stream.keyset"
     owner: stream
     group: stream
     mode: '0640'
-
-
