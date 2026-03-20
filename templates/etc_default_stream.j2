@@ -20,6 +20,10 @@ STREAM_HOSTNAME={{ stream_hostname_node }}
 STREAM_DEFAULT_SSV_KEY={{ stream_default_ssv_key }}
 STREAM_EVENT_SEAL_SECRET={{ stream_event_seal_secret }}
 STREAM_ENFORCE_X509_AUTH=false
+{% if stream_version is version('2.1.7', '>=') %}
+STREAM_TINK_MASTER_KEY_URI={{ stream_tink_master_key_uri }}
+STREAM_TINK_CREDENTIALS_PATH={{ stream_tink_credentials_path }}
+{% endif %}
 
 # Akka nodes for HA
 # All HA nodes in hostname:port format, comma separated

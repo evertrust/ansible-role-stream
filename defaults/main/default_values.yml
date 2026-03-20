@@ -1,10 +1,10 @@
 ---
 
 # Stream default version
-stream_version: 2.1.5-1
+stream_version: 2.1.7
 
 # Tinkey default version
-stream_tinkey_version: 1.12.0.1-1
+stream_tinkey_version: 1.12.0.1
 
 # Licence file path
 stream_licence_dest_path: /opt/stream/etc/stream.lic
@@ -40,6 +40,19 @@ stream_chain_pem: "" #path to the certificate's trust chain
 
 # Web server
 stream_web_server: nginx
+
+# Tinkey configuration
+# Soft mode (default): leave stream_tink_master_key_uri empty — keyset generated as plaintext locally
+# KMS mode (GCP/AWS): set stream_tink_master_key_uri to the KMS key URI
+#   stream_tink_credentials_path = dest path of KMS credentials file on the VM
+#   stream_tink_credentials_src_path = source path of KMS credentials file on the Ansible controller
+# HSM mode (PKCS#11): set stream_tink_master_key_uri to pkcs11:// URI, leave credentials empty
+stream_tink_master_key_uri: "{{ lookup('env', 'STREAM_TINK_MASTER_KEY_URI') }}"
+stream_tink_credentials_path: "{{ lookup('env', 'STREAM_TINK_CREDENTIALS_PATH') | default('/opt/stream/etc/tink-credentials.json', true) }}"
+stream_tink_credentials_src_path: "{{ lookup('env', 'STREAM_TINK_CREDENTIALS_SRC_PATH') | default('', true) }}"
+
+# Extra allowed hosts for Play filter (e.g. load balancer hostname, "127.0.0.1" for local testing)
+stream_extra_allowed_hosts: []
 
 # System dependencies
 stream_dependencies_list:

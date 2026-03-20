@@ -6,7 +6,8 @@
     state: directory
     mode: '0755'
 
-- fail:
+- name: Nginx_certs - Fail if custom certs not provided
+  ansible.builtin.fail:
     msg: "You should set all of the stream_csr, stream_pem, stream_key, and stream_chain_pem variables"
   when: stream_generate_default_cert == false and (stream_csr == "" or stream_pem == "" or stream_key == "")
 
@@ -43,8 +44,8 @@
   ansible.builtin.copy:
     src: "{{ [stream_cert_directory_path, 'stream.pem'] | path_join }}"
     dest: "{{ [stream_cert_directory_path, 'stream-chain.pem'] | path_join }}"
-    force: yes
-    remote_src: yes
+    force: true
+    remote_src: true
   register: chain_pem_created
   notify: "Stream - Handlers - Restart nginx services"
   when: stream_generate_default_cert == true

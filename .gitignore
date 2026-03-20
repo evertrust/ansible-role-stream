@@ -1,4 +1,5 @@
 # Licence files - never commit these!
 *.lic
-!horizon-test.lic
 .DS_Store
+# Environment files with credentials - never commit these!
+*.env

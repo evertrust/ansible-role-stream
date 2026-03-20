@@ -1,9 +1,9 @@
-Role Name
-=========
+Evertrust Stream
+================
 
 Requirements
 ------------
-To be able to use this role you have to previously provision VMs running on **CentOS/RHEL** and meeting the requirements from the official EVERTRUST documentation. 
+To be able to use this role you have to previously provision VMs running on **CentOS/RHEL** and meeting the requirements from the official Evertrust documentation.
 A root access to these VMs is mandatory, as per a normal RPM install of Stream. You will have to configure your Ansible playbook to use these accounts while playing the role.
 
 **IMPORTANT:** A running instance of MongoDB is also necessary. MongoDB should be accessible from all Stream nodes.
@@ -21,11 +21,10 @@ It is necessary to:
    ```bash
    # Generate SSH key if needed
    ssh-keygen -t rsa -b 4096
-   
+
    # Copy to each target node
    ssh-copy-id root@stream-node1-ip
    ssh-copy-id root@stream-node2-ip
-   ...
    ```
 
 3. **Dynamic Inventory:** The role includes a dynamic inventory script at `tests/inventory.py` that automatically generates the Ansible inventory from your `mandatory_vars.yml` configuration. The script sets appropriate connection parameters and maps hostnames to IP addresses, eliminating manual inventory management.
@@ -51,12 +50,11 @@ Note: The files/ directories are not included in the repository and must be crea
 | Port/Service | Purpose | When Opened |
 |--------------|---------|-------------|
 | **22 (SSH)** | Remote administration | Always |
-| **80** | HTTP web access | Always |
 | **443** | HTTPS web access | Always |
 | **7626** | Akka Management (cluster discovery) | Only for HA (2+ nodes) |
 | **17355** | Akka Artery (cluster communication) | Only for HA (2+ nodes) |
 
-**Note:** Port 9000 (Stream application) is bound to `127.0.0.1` only and is NOT exposed externally. Nginx acts as a reverse proxy on ports 80/443.
+**Note:** Port 9000 (Stream application) is bound to `127.0.0.1` only and is NOT exposed externally. Nginx acts as a reverse proxy on port 443.
 
 **Note on Akka/Pekko:** Stream internally uses Pekko (the successor to Akka), but configuration variables maintain the `AKKA_*` naming convention for backwards compatibility with older Stream versions. The functionality and port numbers remain the same.
 
@@ -70,24 +68,36 @@ The following table regroups the data that you have to provide the Ansible role 
 
 | Key | Value Type |
 |-----|------------|
-| `stream_play_http_secret_key` | String (32+ characters), alphanumeric only |
-| `stream_default_ssv_key` | String (32+ characters), alphanumeric only |
-| `stream_event_seal_secret` | String (32+ characters), alphanumeric only |
-| `stream_version` | Stream version (e.g., `2.1.5-1`) |
-| `stream_pkg_uri` | URL where you store the Stream RPM |
-| `stream_tinkey_version` | Tinkey version (e.g., `1.12.0.1-1`) |
-| `stream_tinkey_pkg_uri` | URL where you store the Tinkey RPM |
-| `stream_repository_username` | Username to authenticate to this URL |
-| `stream_repository_password` | Password to authenticate to this URL |
+| `stream_play_http_secret_key` | Random string, 128 characters, may include `@`, `!`, `#` |
+| `stream_default_ssv_key` | Random string, 128 characters, may include `@`, `!`, `#` |
+| `stream_event_seal_secret` | Random string, 128 characters, may include `@`, `!`, `#` |
+| `stream_version` | Stream version (e.g., `2.1.7`) |
+| `stream_pkg_uri` | URL where you store the Stream RPM (check architecture: x86_64 or aarch64) |
+| `stream_repository_username` | Username to authenticate to the Evertrust repository |
+| `stream_repository_password` | Password to authenticate to the Evertrust repository |
+| `stream_tinkey_version` | Tinkey version (e.g., `1.12.0.1`) |
+| `stream_tinkey_pkg_uri` | URL where you store the Tinkey RPM (check architecture: x86_64 or aarch64) |
 | `stream_licence_src_path` | Path to your Stream license on your control machine |
-| `stream_mongodb_uri` | MongoDB connection string with authentication |
-| `stream_mongodb_shell_package_uri` | URL where you store the Mongosh RPM |
+| `stream_mongodb_username` | MongoDB user pre-created on your MongoDB instance |
+| `stream_mongodb_password` | Password of the MongoDB user |
+| `stream_mongodb_uri` | MongoDB connection string (auto-built from username/password/hostname) |
+| `stream_mongodb_shell_package_uri` | URL where you store the Mongosh RPM (check architecture: x86_64 or aarch64) |
 | `stream_mongodb_hostname` | Hostname of your MongoDB instance |
 | `stream_mongodb_ip` | IP address of your MongoDB instance |
 | `stream_nodes` | List of Stream nodes with hostname and IP (see below) |
 | `stream_akka_discovery_port` | Port for Akka cluster discovery (default: 7626) |
 | `stream_akka_artery_port` | Port for Akka cluster communication (default: 17355) |
 | `stream_internal_api_port` | Port for internal API (default: 9000) |
+| `stream_configure_firewall` | Set to `false` to skip firewall configuration (default: `true`) |
+| `stream_extra_allowed_hosts` | Additional hosts allowed in Play filter, e.g. load balancer hostname (default: `[]`) |
+
+### Tinkey / KMS Variables
+
+| Key | Value Type |
+|-----|------------|
+| `stream_tink_master_key_uri` | KMS key URI (e.g. `gcp-kms://...` or `aws-kms://...`). Leave empty for soft mode (plaintext keyset). |
+| `stream_tink_credentials_src_path` | Path to the KMS credentials file on the Ansible controller. Leave empty for soft mode or HSM. |
+| `stream_tink_credentials_path` | Destination path of the KMS credentials file on the VM (default: `/opt/stream/etc/tink-credentials.json`) |
 
 **Stream Nodes Configuration:**
 
@@ -113,7 +123,7 @@ stream_nodes:
 - For **x86_64** (most common): Use the x86_64 RPM URL
 - For **aarch64** (ARM): Use the aarch64 RPM URL
 
-The default configuration uses aarch64. Change this if your systems are x86_64.
+The default configuration uses the architecture detected at runtime (`ansible_facts['architecture']`). The Stream and Tinkey RPMs default to `noarch` and work on both architectures.
 
 ## Overview
 
@@ -131,7 +141,7 @@ This role is composed of the following steps played in order:
 The download and install of the necessary packages to run Stream, including:
 - System dependencies (wget, nginx, postfix, firewalld, epel-release)
 - Stream RPM package
-- Tinkey (Google Tink key management tool)
+- Tinkey RPM package (used for AES256 keyset encryption)
 - MongoDB shell (mongosh)
 - SELinux configuration if enforcing mode is detected
 
@@ -174,7 +184,14 @@ All certificate files are automatically set with proper permissions (root:nginx,
    sudo systemctl reload nginx
 ```
 
-### 3. Configuration Provisioning
+### 3. Tinkey Keyset Management
+
+Generation and distribution of the AES256-GCM encryption keyset used by Stream:
+- On HA deployments: generated on node 1 and distributed to all other nodes
+- On standalone deployments: generated directly on the single node
+- Keyset stored at `/opt/stream/etc/stream.keyset` (permissions: `stream:stream 0640`)
+
+### 4. Configuration Provisioning
 
 The provisioning of your Stream licence and the different configuration files needed for Stream to run properly, based on their respective templates:
 - Deployment of license file to `/opt/stream/etc/stream.lic`
@@ -182,28 +199,14 @@ The provisioning of your Stream licence and the different configuration files ne
 - Generation of `/etc/default/stream` with JVM, Play, MongoDB, and Akka cluster settings
 - Configuration of hosts.allowed whitelist
 - Nginx symlink creation
-- HTTP/HTTPS configuration files
-
-### 4. Tinkey Keyset Management
-
-**IMPORTANT:** For Stream deployments, the role automatically manages Tinkey keysets for encryption:
-
-For **HA deployments** (2+ nodes):
-- Generates the keyset on the first node
-- Distributes the same keyset to all other nodes
-- Ensures all nodes share the same encryption keys
-
-For **standalone deployments** (single node):
-- Generates a keyset locally on that node
-
-The keyset file is located at `/opt/stream/etc/stream.keyset` with proper permissions (stream:stream, 0640).
 
 ### 5. Firewall Configuration
 
 Automatic configuration of firewalld to open necessary ports:
 - SSH (22) to prevent lockout
-- HTTP (80) and HTTPS (443) for web access
+- HTTPS (443) for web access
 - Akka cluster ports (7626, 17355) for HA deployments only
+- Can be disabled by setting `stream_configure_firewall: false`
 
 ### 6. Service Management
 
@@ -229,12 +232,12 @@ This configuration ensures proper cluster behavior during network partitions and
 
 ### Hosts Allowed Configuration
 
-Additionally, a touchy and key element of the Stream configuration is the Play variable "hosts allowed" in the stream-extra.conf file. It configures the whitelist allowed to access Stream. 
+Additionally, a touchy and key element of the Stream configuration is the Play variable "hosts allowed" in the stream-extra.conf file. It configures the whitelist allowed to access Stream.
 
 The role automatically configures this whitelist to include:
 - localhost
 - All Stream cluster node hostnames
-- Load balancer hostname (if `stream_use_load_balancer` is set to true)
+- Any additional hosts defined in `stream_extra_allowed_hosts` (e.g. load balancer hostname, `127.0.0.1` for local testing)
 
 This prevents "Host not allowed" errors when accessing Stream through different hostnames.
 
@@ -243,7 +246,7 @@ This prevents "Host not allowed" errors when accessing Stream through different 
 ### Standalone Deployment
 
 For a single Stream instance (no High Availability), configure only one node in `stream_nodes`. The role will:
-- Only open HTTP, HTTPS, SSH, and Internal API ports
+- Only open HTTPS and SSH ports
 - Not open Akka cluster ports
 - Configure Stream without cluster formation
 - Generate keyset locally
@@ -262,8 +265,8 @@ For a clustered Stream deployment (2+ nodes), configure multiple nodes in `strea
 Here is a basic way of using this role:
 
 ```yaml
-- name: Deploy Stream in HA
-  hosts: stream_cluster
+- name: Deploy Stream
+  hosts: stream_nodes
   become: true
   gather_facts: true
   roles:
@@ -293,7 +296,7 @@ ansible-playbook -i tests/inventory.py tests/deploy.yml -vvv
 
 ## Check the Installation
 
-If your Ansible role didn't fail during the play, your Stream HA should be deployed.
+If your Ansible role didn't fail during the play, your Stream instance should be deployed.
 
 To test it, run:
 
@@ -328,9 +331,6 @@ sudo systemctl status nginx
 
 # Check postfix service status
 sudo systemctl status postfix
-
-# For HA: Verify MongoDB connectivity
-mongosh --host <mongodb-ip> --port 27017
 ```
 
 ## Pre-Deployment Checklist
@@ -340,6 +340,7 @@ Before running the playbook, verify:
 - [ ] All VMs are provisioned and accessible via SSH
 - [ ] SSH keys are copied to all target nodes
 - [ ] MongoDB is running and accessible
+- [ ] MongoDB user is created with appropriate roles on the `stream` database
 - [ ] `mandatory_vars.yml` is configured with real values (no placeholders)
 - [ ] MongoDB shell package URI matches your architecture (x86_64 vs aarch64)
 - [ ] Stream license file path is correct
@@ -349,4 +350,4 @@ Before running the playbook, verify:
 
 ## Author Information
 
-If you have difficulties to use this role or modifications recommendations, please contact EVERTRUST.
+If you have difficulties to use this role or modifications recommendations, please contact Evertrust.

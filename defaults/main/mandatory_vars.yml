@@ -5,46 +5,50 @@
 # Firewall configuration, set to true to configure firewall rules, false to skip firewall configuration
 stream_configure_firewall: true 
 
-# Stream secret keys - generate secure random keys for your deployment
-stream_play_http_secret_key: "CHANGE_THIS_play_http_secret_key"
-stream_default_ssv_key: "CHANGE_THIS_default_ssv_key"
-stream_event_seal_secret: "CHANGE_THIS_event_seal_secret"
+# Stream secret keys - random string with special chars (@!#), 128 characters
+# Set via environment variables for idempotent deployments
+# If not set, a random value is auto-generated ONCE per play on the first node and distributed
+stream_play_http_secret_key: "{{ lookup('env', 'STREAM_PLAY_HTTP_SECRET_KEY') }}"
+stream_default_ssv_key: "{{ lookup('env', 'STREAM_DEFAULT_SSV_KEY') }}"
+stream_event_seal_secret: "{{ lookup('env', 'STREAM_EVENT_SEAL_SECRET') }}"
 
 # Stream Package installation
-stream_version: 2.1.5-1
-stream_pkg_uri: "https://repo.evertrust.io/repository/stream-rpm/stream-{{ stream_version }}.noarch.rpm" # please check on the repo for the version, as it could be x86_64 or aarch64
-stream_repository_username: "CHANGE_THIS_repository_username"
-stream_repository_password: "CHANGE_THIS_repository_password"
+stream_version: 2.1.7
+stream_pkg_uri: "https://repo.evertrust.io/repository/stream-rpm/stream-{{ stream_version }}-1.noarch.rpm" # please check on the repo for the version, as it could be x86_64 or aarch64
+stream_repository_username: "{{ lookup('env', 'EVERTRUST_REPO_USERNAME') | default('CHANGE_THIS_repository_username', true) }}"
+stream_repository_password: "{{ lookup('env', 'EVERTRUST_REPO_PASSWORD') | default('CHANGE_THIS_repository_password', true) }}"
 
 # Tinkey package installation
-stream_tinkey_version: 1.12.0.1-1
-stream_tinkey_pkg_uri: "https://repo.evertrust.io/repository/tinkey-rpm/tinkey-{{ stream_tinkey_version }}.noarch.rpm" # please check on the repo for the version, as it could be x86_64 or aarch64
+stream_tinkey_version: 1.12.0.1
+stream_tinkey_pkg_uri: "https://repo.evertrust.io/repository/tinkey-rpm/tinkey-{{ stream_tinkey_version }}-1.noarch.rpm" # please check on the repo for the version, as it could be x86_64 or aarch64
 
 # Licence file source path
-stream_licence_src_path: "{{ playbook_dir }}/files/stream.lic"
+stream_licence_src_path: "{{ lookup('env', 'STREAM_LICENCE_PATH') | default(playbook_dir ~ '/files/stream.lic', true) }}"
 
 # Cluster nodes configuration - change these to match your environment
 # Set the hostname and IP address for each Stream node in your cluster
 # For testing with Molecule, these values will be overridden in molecule.yml
 stream_nodes:
-  - hostname: stream1 # These values are filled for example, you can change these hostnames and IPs as needed based on your inventory
-    ip: 10.10.21.1
-  - hostname: stream2
-    ip: 10.10.21.2
-#  - hostname: stream3
-#    ip: 10.10.21.3
+  - hostname: stream-node1
+    ip: 10.10.0.1  # Change to your actual IP
+  - hostname: stream-node2
+    ip: 10.10.0.2  # Change to your actual IP
+#  - hostname: stream-node3
+#    ip: 10.10.0.3
 #  - hostname: stream-node4
-#    ip: 10.10.21.4
+#    ip: 10.10.0.4
 #  - hostname: stream-node5
-#    ip: 10.10.21.5
+#    ip: 10.10.0.5
 
 # MongoDB configuration
 # MongoDB Shell package URI, as for now, we only support MongoDB 7.0 and 8.0.
-# Example format: mongodb://username:password@mongodb-host:27017/stream?authSource=admin
-stream_mongodb_uri: "mongodb://stream:evertrust123@10.10.21.6:27017/stream?authSource=admin" # Change to your MongoDB connection string
-stream_mongodb_shell_package_uri: https://repo.mongodb.org/yum/redhat/9Server/mongodb-org/8.0/aarch64/RPMS/mongodb-mongosh-2.5.8.aarch64.rpm
-stream_mongodb_hostname: mongo
-stream_mongodb_ip: 10.10.21.6  # Change to your MongoDB server IP
+# MongoDB credentials - must be set explicitly (user must be created in MongoDB beforehand)
+stream_mongodb_username: "{{ lookup('env', 'STREAM_MONGODB_USERNAME') | default('CHANGE_THIS_mongodb_username', true) }}"
+stream_mongodb_password: "{{ lookup('env', 'STREAM_MONGODB_PASSWORD') | default('CHANGE_THIS_mongodb_password', true) }}"
+stream_mongodb_uri: "mongodb://{{ stream_mongodb_username }}:{{ stream_mongodb_password }}@{{ stream_mongodb_hostname }}:27017/stream?authSource=admin"
+stream_mongodb_shell_package_uri: "https://repo.mongodb.org/yum/redhat/9Server/mongodb-org/8.0/{{ ansible_facts['architecture'] }}/RPMS/mongodb-mongosh-2.5.8.{{ ansible_facts['architecture'] }}.rpm"
+stream_mongodb_hostname: mongodb-machine
+stream_mongodb_ip: 10.10.0.10  # Change to your MongoDB server IP
 
 # Akka cluster communication ports
 # These ports must be open between all nodes in the cluster
@@ -52,7 +56,3 @@ stream_akka_discovery_port: 7626    # Akka Management HTTP port (for discovery a
 stream_akka_artery_port: 17355      # Akka Artery port (for cluster communication)
 stream_internal_api_port: 9000       # Internal API port (bound to 127.0.0.1)
 
-# Load balancer configuration - change these to match your environment
-stream_use_load_balancer: false  # Set to true if using a load balancer in front of Stream nodes
-stream_load_balancer_hostname: load_balancer
-stream_load_balancer_ip: 10.10.21.7  # Change to your load balancer IP

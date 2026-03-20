@@ -4,15 +4,17 @@
   ansible.builtin.systemd:
     name: postfix
     state: restarted
-    enabled: yes
+    enabled: true
   listen: "Stream - Handlers - Restart postfix services"
+  become: true
 
 - name: Stream - Handlers - Restart stream service
   ansible.builtin.systemd:
     name: stream
     state: restarted
-    enabled: yes
+    enabled: true
   listen: "Stream - Handlers - Restart stream services"
+  become: true
 
 - name: Stream - nginx - Test Config
   ansible.builtin.command: nginx -t
@@ -21,7 +23,7 @@
   become: true
 
 - name: Stream - nginx - Reload
-  ansible.builtin.service:
+  ansible.builtin.systemd:
     name: nginx
     state: restarted
   listen: Stream - Handlers - Restart nginx services

@@ -2,10 +2,9 @@
 {% for node in stream_nodes %}
 play.filters.hosts.allowed.{{ start_index + loop.index0 }}="{{ node.hostname }}"
 {% endfor %}
-{% if stream_use_load_balancer | default(false) %}
-play.filters.hosts.allowed.{{ start_index + stream_nodes | length }}="{{ stream_load_balancer_hostname }}"
-
-{% endif %}
+{% for host in stream_extra_allowed_hosts | default([]) %}
+play.filters.hosts.allowed.{{ start_index + stream_nodes | length + loop.index0 }}="{{ host }}"
+{% endfor %}
 
 # Akka cluster split-brain resolver configuration
 {% if stream_nodes | length > 1 %}

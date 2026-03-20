@@ -7,13 +7,14 @@
     update_cache: true
 
 - name: Enterprise_linux_OS_install - Check SELinux status
-  command: getenforce
+  ansible.builtin.command: getenforce
   register: selinux_status
   changed_when: false
 
 - name: Enterprise_linux_OS_install - Set SELinux to permissive mode if it is enforcing
-  command: setsebool -P httpd_can_network_connect 1
+  ansible.builtin.command: setsebool -P httpd_can_network_connect 1
   when: selinux_status['stdout'] == "Enforcing"
+  changed_when: false
 
 - name: Enterprise_linux_OS_install - Check if Stream RPM is already installed
   ansible.builtin.stat:
@@ -39,13 +40,13 @@
   ansible.builtin.yum:
     name: "{{ [ stream_temp_install_directory['path'], (stream_pkg_uri | basename) ] | path_join }}"
     state: present
-    disable_gpg_check: yes
+    disable_gpg_check: true
   become: true
   when: not stream_installed.stat.exists
 
 - name: Enterprise_linux_OS_install - Check if Tinkey is already installed
   ansible.builtin.stat:
-    path: /opt/stream/sbin/tinkey
+    path: /opt/evertrust/tinkey/bin/tinkey
   register: tinkey_installed
 
 - name: Enterprise_linux_OS_install - Create temp directory for Tinkey
@@ -67,32 +68,35 @@
   ansible.builtin.yum:
     name: "{{ [ stream_tinkey_temp_directory['path'], (stream_tinkey_pkg_uri | basename) ] | path_join }}"
     state: present
-    disable_gpg_check: yes
-    skip_broken: yes
+    disable_gpg_check: true
+    skip_broken: true
   when: not tinkey_installed.stat.exists
 
 - name: Enterprise_linux_OS_install - Check if mongosh is already installed
-  ansible.builtin.stat:
-    path: /usr/bin/mongosh
+  ansible.builtin.shell: rpm -qa | grep -qi mongosh
   register: mongosh_installed
+  changed_when: false
+  failed_when: false
+  args:
+    executable: /bin/bash
 
-- name: Enterprise_linux_OS_install - Create temp directory for mongosh
-  ansible.builtin.tempfile:
+- name: Enterprise_linux_OS_install - Ensure mongosh install directory exists
+  ansible.builtin.file:
+    path: /tmp/stream-mongosh-install
     state: directory
-    prefix: stream_mongosh_
-  register: stream_mongosh_temp_directory
-  when: not mongosh_installed.stat.exists
+    mode: '0755'
+  when: mongosh_installed.rc != 0
 
 - name: Enterprise_linux_OS_install - Download mongodb-mongosh RPM
   ansible.builtin.get_url:
     url: "{{ stream_mongodb_shell_package_uri }}"
-    dest: "{{ [ stream_mongosh_temp_directory['path'], (stream_mongodb_shell_package_uri | basename) ] | path_join }}"
-  when: not mongosh_installed.stat.exists
+    dest: "/tmp/stream-mongosh-install/{{ stream_mongodb_shell_package_uri | basename }}"
+  when: mongosh_installed.rc != 0
 
 - name: Enterprise_linux_OS_install - Install Mongosh RPMs
   ansible.builtin.yum:
-    name: "{{ [ stream_mongosh_temp_directory['path'], (stream_mongodb_shell_package_uri | basename) ] | path_join }}"
+    name: "/tmp/stream-mongosh-install/{{ stream_mongodb_shell_package_uri | basename }}"
     state: present
-    disable_gpg_check: yes
-    skip_broken: yes
-  when: not mongosh_installed.stat.exists
+    disable_gpg_check: true
+    skip_broken: true
+  when: mongosh_installed.rc != 0

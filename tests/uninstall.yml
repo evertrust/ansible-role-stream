@@ -1,7 +1,7 @@
 ---
 
 - name: Uninstall Stream
-  hosts: stream_cluster
+  hosts: stream_nodes
   become: true
   gather_facts: true
   
@@ -10,19 +10,19 @@
       ansible.builtin.systemd:
         name: stream
         state: stopped
-      ignore_errors: yes
+      ignore_errors: true
     
     - name: Stop nginx service
       ansible.builtin.systemd:
         name: nginx
         state: stopped
-      ignore_errors: yes
+      ignore_errors: true
     
     - name: Stop postfix service
       ansible.builtin.systemd:
         name: postfix
         state: stopped
-      ignore_errors: yes
+      ignore_errors: true
     
     - name: Remove Stream RPM
       ansible.builtin.yum:
@@ -59,11 +59,11 @@
     - name: Remove firewall rules
       ansible.posix.firewalld:
         port: "{{ item }}"
-        permanent: yes
+        permanent: true
         state: disabled
         immediate: yes
       loop:
         - 443/tcp
         - 7626/tcp
         - 17355/tcp
-      ignore_errors: yes
+      ignore_errors: true

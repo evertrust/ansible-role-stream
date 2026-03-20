@@ -17,9 +17,11 @@ platforms:
       - name: stream-network
     published_ports:
       - "9001:9000"
+      - "4431:443"
     groups:
       - stream_nodes
 
+# Uncomment nodes below and add them to stream_nodes group_vars to test with more nodes
   - name: stream-node2
     image: geerlingguy/docker-rockylinux9-ansible:latest
     command: ""
@@ -32,8 +34,56 @@ platforms:
       - name: stream-network
     published_ports:
       - "9002:9000"
+      - "4432:443"
     groups:
       - stream_nodes
+#  - name: stream-node3
+#    image: geerlingguy/docker-rockylinux9-ansible:latest
+#    command: ""
+#    volumes:
+#      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+#    cgroupns_mode: host
+#    privileged: true
+#    pre_build_image: true
+#    networks:
+#      - name: stream-network
+#    published_ports:
+#      - "9003:9000"
+#      - "4433:443"
+#    groups:
+#      - stream_nodes
+
+#  - name: stream-node4
+#    image: geerlingguy/docker-rockylinux9-ansible:latest
+#    command: ""
+#    volumes:
+#      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+#    cgroupns_mode: host
+#    privileged: true
+#    pre_build_image: true
+#    networks:
+#      - name: stream-network
+#    published_ports:
+#      - "9004:9000"
+#      - "4434:443"
+#    groups:
+#      - stream_nodes
+
+#  - name: stream-node5
+#    image: geerlingguy/docker-rockylinux9-ansible:latest
+#    command: ""
+#    volumes:
+#      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+#    cgroupns_mode: host
+#    privileged: true
+#    pre_build_image: true
+#    networks:
+#      - name: stream-network
+#    published_ports:
+#      - "9005:9000"
+#      - "4435:443"
+#    groups:
+#      - stream_nodes
 
   # MongoDB database server
   - name: mongodb-database
@@ -56,7 +106,7 @@ provisioner:
   config_options:
     defaults:
       host_key_checking: false
-      callbacks_enabled: profile_tasks, timer
+      callbacks_enabled: timer
       stdout_callback: default
       result_format: yaml
   inventory:
@@ -69,26 +119,34 @@ provisioner:
         ansible_connection: docker
     group_vars:
       all:
-        # Stream secret keys
-        stream_play_http_secret_key: "CHANGE_THIS_play_http_secret_key"
-        stream_default_ssv_key: "CHANGE_THIS_default_ssv_key"
-        stream_event_seal_secret: "CHANGE_THIS_event_seal_secret"
+        # Stream secret keys - fixed values for molecule testing (override via env vars in production)
+        stream_play_http_secret_key: "{{ lookup('env', 'STREAM_PLAY_HTTP_SECRET_KEY') | default('MoleculeTestPlayHttpSecretKeyForStreamDoNotUseInProduction12345', true) }}"
+        stream_default_ssv_key: "{{ lookup('env', 'STREAM_DEFAULT_SSV_KEY') | default('MoleculeTestDefaultSSVKeyForStreamDoNotUseInProduction1234567890', true) }}"
+        stream_event_seal_secret: "{{ lookup('env', 'STREAM_EVENT_SEAL_SECRET') | default('MoleculeTestEventSealSecretForStreamDoNotUseInProduction123456', true) }}"
 
         # Stream package installation
-        stream_version: 2.1.5-1
-        stream_pkg_uri: "https://repo.evertrust.io/repository/stream-rpm/stream-{{ stream_version }}.noarch.rpm"
-        stream_repository_username: "CHANGE_THIS_repository_username"
-        stream_repository_password: "CHANGE_THIS_repository_password"
+        stream_version: 2.1.7
+        stream_pkg_uri: "https://repo.evertrust.io/repository/stream-rpm/stream-{{ stream_version }}-1.noarch.rpm"
+        stream_repository_username: "{{ lookup('env', 'EVERTRUST_REPO_USERNAME') | default('CHANGE_THIS_repository_username', true) }}"
+        stream_repository_password: "{{ lookup('env', 'EVERTRUST_REPO_PASSWORD') | default('CHANGE_THIS_repository_password', true) }}"
 
         # Tinkey installation
-        stream_tinkey_version: 1.12.0.1-1
-        stream_tinkey_pkg_uri: "https://repo.evertrust.io/repository/tinkey-rpm/tinkey-{{ stream_tinkey_version }}.noarch.rpm" #please check on the repo for the version, as it could be x86_64 or aarch64
+        stream_tinkey_version: 1.12.0.1
+        stream_tinkey_pkg_uri: "https://repo.evertrust.io/repository/tinkey-rpm/tinkey-{{ stream_tinkey_version }}-1.noarch.rpm" #please check on the repo for the version, as it could be x86_64 or aarch64
+
+        # Tinkey KMS - requires stream_version >= 2.1.7
+        # Soft mode by default (stream_version < 2.1.7 always uses soft mode regardless of URI)
+        # Set STREAM_TINK_MASTER_KEY_URI and STREAM_TINK_CREDENTIALS_SRC_PATH env vars to enable KMS/HSM mode
+        stream_tink_master_key_uri: "{{ lookup('env', 'STREAM_TINK_MASTER_KEY_URI') | default('', true) }}"
+        stream_tink_credentials_src_path: "{{ lookup('env', 'STREAM_TINK_CREDENTIALS_SRC_PATH') | default('', true) }}"
+        stream_tink_credentials_path: "{{ lookup('env', 'STREAM_TINK_CREDENTIALS_PATH') | default('/opt/stream/etc/tink-credentials.json', true) }}"
 
         # Licence configuration
-        stream_licence_src_path: "{{ playbook_dir }}/files/stream.lic"
+        stream_licence_src_path: "{{ lookup('env', 'STREAM_LICENCE_PATH') | default(playbook_dir ~ '/files/stream.lic', true) }}"
 
-        # MongoDB configuration
-        stream_mongodb_uri: "mongodb://admin:evertrust123@mongodb-database:27017/stream?authSource=admin"
+        # MongoDB configuration - credentials match the Docker container initialization
+        stream_mongodb_username: "{{ lookup('env', 'STREAM_MONGODB_USERNAME') | default('admin', true) }}"
+        stream_mongodb_password: "{{ lookup('env', 'STREAM_MONGODB_PASSWORD') | default('evertrust123', true) }}"
         stream_mongodb_hostname: mongodb-database
         stream_mongodb_ip: mongodb-database
 
@@ -96,18 +154,18 @@ provisioner:
         stream_nodes:
           - hostname: stream-node1
             ip: stream-node1
-          #- hostname: stream-node2
-          #  ip: stream-node2
+          - hostname: stream-node2
+            ip: stream-node2
 
-        # Pekko/Akka cluster communication ports
-        stream_pekko_discovery_port: 7626
-        stream_pekko_artery_port: 17355
+        # Extra allowed hosts - 127.0.0.1 needed for browser access via port-mapped localhost
+        stream_extra_allowed_hosts:
+          - "127.0.0.1"
+
+        # Akka cluster communication ports
+        stream_akka_discovery_port: 7626
+        stream_akka_artery_port: 17355
         stream_internal_api_port: 9000
 
-        # Load balancer configuration
-        stream_use_load_balancer: false
-        stream_load_balancer_hostname: load_balancer
-        stream_load_balancer_ip: load_balancer
 
 verifier:
   name: ansible
@@ -116,7 +174,6 @@ scenario:
   name: default
   test_sequence:
     - dependency
-    - cleanup
     - destroy
     - syntax
     - create
@@ -124,5 +181,7 @@ scenario:
     - converge
     - idempotence
     - verify
-    - cleanup
+    - destroy
+  destroy_sequence:
+    - dependency
     - destroy

@@ -14,41 +14,41 @@
   ansible.builtin.systemd:
     name: firewalld
     state: started
-    enabled: yes
+    enabled: true
 
 - name: Firewall - Ensure SSH is allowed
   ansible.posix.firewalld:
     service: ssh
-    permanent: yes
+    permanent: true
     state: enabled
-    immediate: yes
+    immediate: true
 
 - name: Firewall - Open HTTP port (80)
   ansible.posix.firewalld:
     service: http
-    permanent: yes
+    permanent: true
     state: enabled
-    immediate: yes
+    immediate: true
 
 - name: Firewall - Open HTTPS port (443)
   ansible.posix.firewalld:
     service: https
-    permanent: yes
+    permanent: true
     state: enabled
-    immediate: yes
+    immediate: true
 
 - name: Firewall - Open Akka Management HTTP port (7626)
   ansible.posix.firewalld:
     port: "{{ stream_akka_discovery_port }}/tcp"
-    permanent: yes
+    permanent: true
     state: enabled
-    immediate: yes
+    immediate: true
   when: stream_nodes | length > 1
 
 - name: Firewall - Open Akka Artery port for cluster communication (17355)
   ansible.posix.firewalld:
     port: "{{ stream_akka_artery_port }}/tcp"
-    permanent: yes
+    permanent: true
     state: enabled
-    immediate: yes
+    immediate: true
   when: stream_nodes | length > 1

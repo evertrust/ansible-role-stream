@@ -28,11 +28,12 @@
     - /opt/stream/var/run
 
 - name: Config - Symlink
-  file:
+  ansible.builtin.file:
     src: /opt/stream/etc/stream-httpd.conf
     dest: /etc/nginx/conf.d/stream.conf
     state: link
-    force: yes
+    force: true
+  notify: "Stream - Handlers - Restart nginx services"
 
 - name: Config - Check if licence file source exists
   ansible.builtin.stat:
@@ -91,9 +92,9 @@
       {% endfor %}
       {{ stream_mongodb_ip }} {{ stream_mongodb_hostname }}
     marker: "# {mark} ANSIBLE MANAGED BLOCK - Stream Cluster"
-    create: no
-    unsafe_writes: yes
-  when: ansible_virtualization_type != "docker"
+    create: false
+    unsafe_writes: true
+  when: ansible_facts['virtualization_type'] != "docker"
 
 - name: Config - Add hosts for Docker environment
   ansible.builtin.shell: |
@@ -103,39 +104,70 @@
     grep -q "{{ stream_mongodb_hostname }}" /etc/hosts || echo "{{ stream_mongodb_ip }} {{ stream_mongodb_hostname }}" >> /etc/hosts
   args:
     executable: /bin/bash
-  when: ansible_virtualization_type == "docker"
+  when: ansible_facts['virtualization_type'] == "docker" and (stream_nodes[0].ip | regex_search('^\d+\.\d+\.\d+\.\d+$') is not none)
   changed_when: false
 
 - name: Config - File creation /etc/default/stream
   ansible.builtin.template:
     src: "../templates/{{ stream_template_default_stream }}"
     dest: "{{ stream_path_to_default_stream }}"
+  notify: "Stream - Handlers - Restart stream services"
 
 - name: Config - Update hosts allowed
   ansible.builtin.template:
     src: "../templates/{{ stream_template_hosts_allowed }}"
     dest: "{{ stream_path_to_hosts_allowed }}"
+  notify: "Stream - Handlers - Restart stream services"
 
 - name: Config - Update http.conf
   ansible.builtin.template:
     src: "../templates/{{ stream_template_http_conf }}"
     dest: "{{ stream_path_to_stream_http_conf }}"
+  notify: "Stream - Handlers - Restart nginx services"
 
 - name: Config - Update https.conf
   ansible.builtin.template:
     src: "../templates/{{ stream_template_https_conf }}"
     dest: "{{ stream_path_to_stream_https_conf }}"
+  notify: "Stream - Handlers - Restart nginx services"
 
 - name: Config - Flush handlers
   ansible.builtin.meta: flush_handlers
 
-- name: Config - Generate the tink key on node 1
-  shell: /opt/evertrust/tinkey/bin/tinkey create-keyset --key-template AES256_GCM --out=/opt/stream/etc/stream.keyset
+- name: Config - Copy Tinkey KMS/HSM credentials file to VM
+  ansible.builtin.copy:
+    src: "{{ stream_tink_credentials_src_path }}"
+    dest: "{{ stream_tink_credentials_path }}"
+    owner: stream
+    group: stream
+    mode: '0640'
+  when:
+    - stream_version is version('2.1.7', '>=')
+    - stream_tink_master_key_uri != ""
+    - stream_tink_credentials_src_path != ""
+
+- name: Config - Generate the tink key on node 1 (soft mode)
+  ansible.builtin.shell: /opt/evertrust/tinkey/bin/tinkey create-keyset --key-template AES256_GCM --out=/opt/stream/etc/stream.keyset
   args:
     creates: /opt/stream/etc/stream.keyset
-  when: 
+  when:
     - inventory_hostname == stream_nodes[0].hostname
     - stream_nodes | length > 1
+    - stream_tink_master_key_uri == "" or stream_version is version('2.1.7', '<')
+
+- name: Config - Generate the tink key on node 1 (KMS/HSM mode)
+  ansible.builtin.shell: >-
+    /opt/evertrust/tinkey/bin/tinkey create-keyset --key-template AES256_GCM
+    --out=/opt/stream/etc/stream.keyset
+    --master-key-uri "{{ stream_tink_master_key_uri }}"
+    {{ '--credential "' + stream_tink_credentials_path + '"' if stream_tink_credentials_src_path != '' else '' }}
+  args:
+    creates: /opt/stream/etc/stream.keyset
+  when:
+    - inventory_hostname == stream_nodes[0].hostname
+    - stream_nodes | length > 1
+    - stream_version is version('2.1.7', '>=')
+    - stream_tink_master_key_uri != ""
 
 - name: Config - Copy keyset file content on control node
   ansible.builtin.slurp:
@@ -154,11 +186,26 @@
     - inventory_hostname != stream_nodes[0].hostname
     - stream_nodes | length > 1
 
-- name: Config - Generate keyset for standalone node
-  shell: /opt/evertrust/tinkey/bin/tinkey create-keyset --key-template AES256_GCM --out=/opt/stream/etc/stream.keyset
+- name: Config - Generate keyset for standalone node (soft mode)
+  ansible.builtin.shell: /opt/evertrust/tinkey/bin/tinkey create-keyset --key-template AES256_GCM --out=/opt/stream/etc/stream.keyset
   args:
     creates: /opt/stream/etc/stream.keyset
-  when: stream_nodes | length == 1
+  when:
+    - stream_nodes | length == 1
+    - stream_tink_master_key_uri == "" or stream_version is version('2.1.7', '<')
+
+- name: Config - Generate keyset for standalone node (KMS/HSM mode)
+  ansible.builtin.shell: >-
+    /opt/evertrust/tinkey/bin/tinkey create-keyset --key-template AES256_GCM
+    --out=/opt/stream/etc/stream.keyset
+    --master-key-uri "{{ stream_tink_master_key_uri }}"
+    {{ '--credential "' + stream_tink_credentials_path + '"' if stream_tink_credentials_src_path != '' else '' }}
+  args:
+    creates: /opt/stream/etc/stream.keyset
+  when:
+    - stream_nodes | length == 1
+    - stream_version is version('2.1.7', '>=')
+    - stream_tink_master_key_uri != ""
 
 - name: Config - Set permissions and ownership of keyset file
   ansible.builtin.file:
@@ -166,3 +213,16 @@
     owner: stream
     group: stream
     mode: '0640'
+
+- name: Config - Display generated credentials (save these if auto-generated)
+  ansible.builtin.debug:
+    msg:
+      - "========== STREAM GENERATED CREDENTIALS =========="
+      - "These values were auto-generated. Save them and re-run with env vars set for idempotency."
+      - ""
+      - "STREAM_PLAY_HTTP_SECRET_KEY : {{ stream_play_http_secret_key }}"
+      - "STREAM_DEFAULT_SSV_KEY      : {{ stream_default_ssv_key }}"
+      - "STREAM_EVENT_SEAL_SECRET    : {{ stream_event_seal_secret }}"
+      - "==================================================="
+  run_once: true
+  when: lookup('env', 'STREAM_PLAY_HTTP_SECRET_KEY') == ''
