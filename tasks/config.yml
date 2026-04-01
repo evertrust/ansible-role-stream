@@ -176,7 +176,6 @@
   when: 
     - inventory_hostname == stream_nodes[0].hostname
     - stream_nodes | length > 1
-  run_once: true
 
 - name: Config - Distribute the file to other nodes
   ansible.builtin.copy:
@@ -214,15 +213,3 @@
     group: stream
     mode: '0640'
 
-- name: Config - Display generated credentials (save these if auto-generated)
-  ansible.builtin.debug:
-    msg:
-      - "========== STREAM GENERATED CREDENTIALS =========="
-      - "These values were auto-generated. Save them and re-run with env vars set for idempotency."
-      - ""
-      - "STREAM_PLAY_HTTP_SECRET_KEY : {{ stream_play_http_secret_key }}"
-      - "STREAM_DEFAULT_SSV_KEY      : {{ stream_default_ssv_key }}"
-      - "STREAM_EVENT_SEAL_SECRET    : {{ stream_event_seal_secret }}"
-      - "==================================================="
-  run_once: true
-  when: lookup('env', 'STREAM_PLAY_HTTP_SECRET_KEY') == ''

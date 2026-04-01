@@ -53,9 +53,9 @@ def load_vars_file():
 def build_inventory(vars_data):
     inventory = {
         'all': {
-            'children': ['stream_cluster']
+            'children': ['stream_nodes']
         },
-        'stream_cluster': {
+        'stream_nodes': {
             'hosts': [],
             'vars': {
                 'ansible_user': 'root',
@@ -97,7 +97,7 @@ def build_inventory(vars_data):
             print(f"Warning: Node {hostname} missing IP address", file=sys.stderr)
             continue
         
-        inventory['stream_cluster']['hosts'].append(hostname)
+        inventory['stream_nodes']['hosts'].append(hostname)
         inventory['_meta']['hostvars'][hostname] = {
             'ansible_host': ip
         }

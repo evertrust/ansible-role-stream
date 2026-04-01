@@ -61,3 +61,4 @@ stream_dependencies_list:
   - "{{ stream_web_server }}"
   - postfix
   - firewalld
+  - python3-libsemanage

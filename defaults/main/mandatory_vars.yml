@@ -6,8 +6,7 @@
 stream_configure_firewall: true 
 
 # Stream secret keys - random string with special chars (@!#), 128 characters
-# Set via environment variables for idempotent deployments
-# If not set, a random value is auto-generated ONCE per play on the first node and distributed
+# These MUST be set via environment variables - the role will fail if any of them are missing
 stream_play_http_secret_key: "{{ lookup('env', 'STREAM_PLAY_HTTP_SECRET_KEY') }}"
 stream_default_ssv_key: "{{ lookup('env', 'STREAM_DEFAULT_SSV_KEY') }}"
 stream_event_seal_secret: "{{ lookup('env', 'STREAM_EVENT_SEAL_SECRET') }}"

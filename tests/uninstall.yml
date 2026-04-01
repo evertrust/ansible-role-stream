@@ -28,40 +28,55 @@
       ansible.builtin.yum:
         name: stream
         state: absent
-    
+
+    - name: Reload systemd daemon
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Reset failed state of stream service
+      ansible.builtin.command: systemctl reset-failed stream
+      ignore_errors: true
+      changed_when: false
+
     - name: Remove Tinkey RPM
       ansible.builtin.yum:
         name: tinkey
         state: absent
-    
+      ignore_errors: true
+
+    - name: Remove Mongosh RPM
+      ansible.builtin.yum:
+        name: mongodb-mongosh
+        state: absent
+      ignore_errors: true
+
     - name: Remove Stream directories
       ansible.builtin.file:
         path: "{{ item }}"
         state: absent
       loop:
         - /opt/stream
+        - /opt/evertrust
         - /etc/default/stream
+        - /etc/default/stream.rpmsave
         - /etc/nginx/conf.d/stream.conf
         - /etc/nginx/ssl/stream.key
         - /etc/nginx/ssl/stream.pem
         - /etc/nginx/ssl/stream.csr
         - /etc/nginx/ssl/stream-chain.pem
-    
+
     - name: Remove Stream entries from /etc/hosts
-      ansible.builtin.lineinfile:
+      ansible.builtin.blockinfile:
         path: /etc/hosts
-        regexp: "{{ item }}"
+        marker: "# {mark} ANSIBLE MANAGED BLOCK - Stream Cluster"
         state: absent
-      loop:
-        - "stream-node"
-        - "mongodb"
-    
+
     - name: Remove firewall rules
       ansible.posix.firewalld:
         port: "{{ item }}"
         permanent: true
         state: disabled
-        immediate: yes
+        immediate: true
       loop:
         - 443/tcp
         - 7626/tcp
