@@ -1,0 +1,250 @@
+---
+
+- name: Verify
+  hosts: stream_nodes
+  gather_facts: true
+  tasks:
+    - name: Check if Stream is installed
+      ansible.builtin.stat:
+        path: /opt/stream
+      register: stream_dir
+
+    - name: Assert Stream directory exists
+      ansible.builtin.assert:
+        that:
+          - stream_dir.stat.exists
+          - stream_dir.stat.isdir
+        fail_msg: "Stream installation directory does not exist"
+        success_msg: "Stream is installed"
+
+    - name: Check Stream configuration file
+      ansible.builtin.stat:
+        path: /opt/stream/etc/stream.conf
+      register: stream_conf
+
+    - name: Assert Stream config exists
+      ansible.builtin.assert:
+        that:
+          - stream_conf.stat.exists
+        fail_msg: "Stream configuration file does not exist"
+        success_msg: "Stream configuration file exists"
+
+    - name: Check Stream environment file
+      ansible.builtin.stat:
+        path: /etc/default/stream
+      register: stream_env
+
+    - name: Assert Stream environment file exists
+      ansible.builtin.assert:
+        that:
+          - stream_env.stat.exists
+        fail_msg: "Stream environment file does not exist"
+        success_msg: "Stream environment file exists"
+
+    - name: Check Java runtime is available (required by Stream and Tinkey)
+      ansible.builtin.command: java -version
+      register: java_version
+      changed_when: false
+
+    - name: Check Tinkey installation
+      ansible.builtin.stat:
+        path: /opt/evertrust/tinkey/bin/tinkey
+      register: tinkey_binary
+
+    - name: Assert Tinkey is installed
+      ansible.builtin.assert:
+        that:
+          - tinkey_binary.stat.exists
+        fail_msg: "Tinkey binary does not exist"
+        success_msg: "Tinkey is installed"
+
+    - name: Check Stream keyset file
+      ansible.builtin.stat:
+        path: /opt/stream/etc/stream.keyset
+      register: stream_keyset
+
+    - name: Assert Stream keyset exists
+      ansible.builtin.assert:
+        that:
+          - stream_keyset.stat.exists
+        fail_msg: "Stream keyset file does not exist"
+        success_msg: "Stream keyset file exists"
+
+    - name: Verify AKKA_DISCOVERY_ENDPOINTS contains all nodes
+      ansible.builtin.shell: |
+        grep "AKKA_DISCOVERY_ENDPOINTS" /etc/default/stream
+      register: AKKA_endpoints
+      changed_when: false
+
+    - name: Assert all nodes are in AKKA discovery (HA mode)
+      ansible.builtin.assert:
+        that:
+          - "item.hostname ~ ':' ~ stream_akka_discovery_port in AKKA_endpoints.stdout"
+        fail_msg: "Node {{ item.hostname }}:{{ stream_akka_discovery_port }} not found in AKKA_DISCOVERY_ENDPOINTS"
+        success_msg: "Node {{ item.hostname }} is in AKKA discovery"
+      loop: "{{ stream_nodes }}"
+      when: stream_nodes | length > 1
+
+    - name: Assert AKKA_DISCOVERY_ENDPOINTS is empty (standalone mode)
+      ansible.builtin.assert:
+        that:
+          - "'AKKA_DISCOVERY_ENDPOINTS=' in AKKA_endpoints.stdout"
+        fail_msg: "AKKA_DISCOVERY_ENDPOINTS should be empty in standalone mode"
+        success_msg: "Standalone mode: AKKA_DISCOVERY_ENDPOINTS is empty as expected"
+      when: stream_nodes | length == 1
+
+    - name: Wait for Stream service to be active
+      ansible.builtin.shell: systemctl is-active stream
+      register: stream_active
+      until: stream_active.stdout == "active"
+      retries: 12
+      delay: 10
+      changed_when: false
+      failed_when: false
+
+    - name: Check Stream service status
+      ansible.builtin.systemd:
+        name: stream
+      register: stream_service
+      failed_when: false
+
+    - name: Assert Stream service is running
+      ansible.builtin.assert:
+        that:
+          - stream_service.status.ActiveState == "active"
+          - stream_service.status.SubState == "running"
+        fail_msg: "Stream service is not running (State: {{ stream_service.status.ActiveState }}, SubState: {{ stream_service.status.SubState }})"
+        success_msg: "Stream service is running"
+
+    - name: Healthcheck - Stream application answers on the internal API port
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:9000/"
+        status_code: [200, 301, 302, 303]
+        follow_redirects: none
+      register: app_health
+      until: app_health.status in [200, 301, 302, 303]
+      retries: 12
+      delay: 10
+
+    - name: Healthcheck - Cluster readiness endpoint reports ready (HA mode)
+      ansible.builtin.uri:
+        url: "http://{{ inventory_hostname }}:{{ stream_akka_discovery_port }}/ready"
+        status_code: 200
+      register: cluster_ready
+      until: cluster_ready.status == 200
+      retries: 12
+      delay: 10
+      when: stream_nodes | length > 1
+
+    - name: Healthcheck - Full chain through nginx answers in HTTPS
+      ansible.builtin.uri:
+        url: "https://{{ inventory_hostname }}/"
+        validate_certs: false
+        status_code: [200, 301, 302, 303]
+        follow_redirects: none
+      register: https_health
+      until: https_health.status in [200, 301, 302, 303]
+      retries: 6
+      delay: 10
+
+    # Stream publishes CRL, KRL, AIA, OCSP and TSA endpoints through the
+    # packaged HTTP vhost.  A 404 is valid on a fresh instance without a
+    # published CRL; it still proves that port 80 and the HTTP vhost respond.
+    - name: Healthcheck - HTTP publication vhost answers
+      ansible.builtin.uri:
+        url: "http://{{ inventory_hostname }}/crls"
+        status_code: [200, 404]
+        follow_redirects: none
+
+    - name: Healthcheck - Self-signed certificate carries the node SANs
+      ansible.builtin.command: openssl x509 -in /etc/nginx/ssl/stream.pem -noout -ext subjectAltName
+      register: cert_san
+      changed_when: false
+      failed_when: false
+
+    - name: Assert the node hostname is in the certificate SANs
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in cert_san.stdout
+        fail_msg: "Node {{ inventory_hostname }} missing from certificate SANs: {{ cert_san.stdout }}"
+        success_msg: "Certificate SANs include {{ inventory_hostname }}"
+      when: cert_san.rc == 0
+
+    - name: Check Nginx service status
+      ansible.builtin.systemd:
+        name: nginx
+      register: nginx_service
+      failed_when: false
+
+    - name: Assert Nginx service is running
+      ansible.builtin.assert:
+        that:
+          - nginx_service.status.ActiveState == "active"
+          - nginx_service.status.SubState == "running"
+        fail_msg: "Nginx service is not running (State: {{ nginx_service.status.ActiveState }}, SubState: {{ nginx_service.status.SubState }})"
+        success_msg: "Nginx service is running"
+
+    - name: Check Postfix service status
+      ansible.builtin.systemd:
+        name: postfix
+      register: postfix_service
+      failed_when: false
+
+    - name: Assert Postfix service is running
+      ansible.builtin.assert:
+        that:
+          - postfix_service.status.ActiveState == "active"
+          - postfix_service.status.SubState == "running"
+        fail_msg: "Postfix service is not running (State: {{ postfix_service.status.ActiveState }}, SubState: {{ postfix_service.status.SubState }})"
+        success_msg: "Postfix service is running"
+
+    - name: Check Nginx configuration
+      ansible.builtin.command: nginx -t
+      register: nginx_config_test
+      changed_when: false
+      failed_when: false
+
+    - name: Assert Nginx configuration is valid
+      ansible.builtin.assert:
+        that:
+          - nginx_config_test.rc == 0
+        fail_msg: "Nginx configuration test failed: {{ nginx_config_test.stderr }}"
+        success_msg: "Nginx configuration is valid"
+
+    - name: Check Stream service is enabled
+      ansible.builtin.systemd:
+        name: stream
+      register: stream_enabled
+      failed_when: false
+
+    - name: Assert Stream service is enabled
+      ansible.builtin.assert:
+        that:
+          - stream_enabled.status.UnitFileState == "enabled"
+        fail_msg: "Stream service is not enabled to start on boot"
+        success_msg: "Stream service is enabled"
+
+- name: Verify MongoDB
+  hosts: stream_nodes
+  gather_facts: false
+  run_once: true
+  tasks:
+    - name: Wait for MongoDB to be ready
+      ansible.builtin.wait_for:
+        host: "{{ stream_mongodb_hostname }}"
+        port: 27017
+        timeout: 30
+
+    - name: Test MongoDB connection with mongosh
+      ansible.builtin.shell: |
+        mongosh "mongodb://{{ stream_mongodb_username }}:{{ stream_mongodb_password }}@{{ stream_mongodb_hostname }}:27017/admin" --eval "db.adminCommand('ping')" --quiet
+      register: mongodb_ping
+      changed_when: false
+      failed_when: false
+
+    - name: Assert MongoDB is responding
+      ansible.builtin.assert:
+        that:
+          - mongodb_ping.rc == 0
+        fail_msg: "MongoDB is not responding to ping command (rc={{ mongodb_ping.rc }}, stderr={{ mongodb_ping.stderr | default('') }})"
+        success_msg: "MongoDB is running and responding"

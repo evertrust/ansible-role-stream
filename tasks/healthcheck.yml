@@ -1,0 +1,62 @@
+---
+
+- name: Healthcheck - Wait for the Stream internal API port to open
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ stream_internal_api_port }}"
+    timeout: "{{ stream_healthcheck_timeout }}"
+    msg: "Stream did not open port {{ stream_internal_api_port }} within {{ stream_healthcheck_timeout }}s, check 'journalctl -u stream'"
+
+# 127.0.0.1:9000 is in the packaged Play allowed hosts (play.filters.hosts.allowed.0)
+- name: Healthcheck - Wait for the Stream application to answer HTTP requests
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ stream_internal_api_port }}/"
+    status_code: [200, 301, 302, 303]
+    follow_redirects: none
+  register: stream_app_health
+  until: stream_app_health.status in [200, 301, 302, 303]
+  retries: "{{ stream_healthcheck_retries }}"
+  delay: "{{ stream_healthcheck_delay }}"
+
+# In HA mode the Pekko management endpoint binds on <node_hostname>:<discovery_port>
+# and exposes the readiness check (MongoDB connectivity + cluster membership)
+- name: Healthcheck - Wait for the cluster readiness endpoint (HA mode)
+  ansible.builtin.uri:
+    url: "http://{{ stream_hostname_node }}:{{ stream_akka_discovery_port }}/ready"
+    status_code: 200
+  register: stream_cluster_ready
+  until: stream_cluster_ready.status == 200
+  retries: "{{ stream_healthcheck_retries }}"
+  delay: "{{ stream_healthcheck_delay }}"
+  when: stream_nodes | length > 1
+
+- name: Healthcheck - Check the full chain through nginx (HTTPS)
+  ansible.builtin.uri:
+    url: "https://{{ stream_hostname_node }}/"
+    validate_certs: false
+    status_code: [200, 301, 302, 303]
+    follow_redirects: none
+  register: stream_https_health
+  until: stream_https_health.status in [200, 301, 302, 303]
+  retries: "{{ stream_healthcheck_retries }}"
+  delay: "{{ stream_healthcheck_delay }}"
+
+# Stream publishes CRL, KRL, AIA, OCSP and TSA endpoints through its HTTP
+# vhost.  A fresh instance may return 404 for /crls, but it must answer on
+# port 80 directly rather than redirecting every request to HTTPS.
+- name: Healthcheck - Check the HTTP publication vhost
+  ansible.builtin.uri:
+    url: "http://{{ stream_hostname_node }}/crls"
+    status_code: [200, 404]
+    follow_redirects: none
+  register: stream_http_publication_health
+  until: stream_http_publication_health.status in [200, 404]
+  retries: "{{ stream_healthcheck_retries }}"
+  delay: "{{ stream_healthcheck_delay }}"
+
+- name: Healthcheck - Show deployment status
+  ansible.builtin.debug:
+    msg: >-
+      Stream {{ stream_version }} is up on {{ stream_hostname_node }}
+      (app: {{ stream_app_health.status }}, https: {{ stream_https_health.status }}, http publication: {{ stream_http_publication_health.status }}
+      {%- if stream_nodes | length > 1 %}, cluster ready: {{ stream_cluster_ready.status }}{% endif %})

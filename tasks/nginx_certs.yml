@@ -1,68 +1,151 @@
 ---
 
-##If no certificate has been set up in variables
 - name: Nginx_certs - Ensure SSL directory exists
   ansible.builtin.file:
-    path: "{{ nginx_certs_directory_path }}"
+    path: "{{ stream_cert_directory_path }}"
     state: directory
     mode: '0755'
 
-- fail:
-    msg: "You should set all of the stream_csr etc... "
-  when: stream_generate_default_cert == false and (stream_csr == "" or stream_pem == "" or stream_key == "")
+- name: Nginx_certs - Fail if custom certs not provided
+  ansible.builtin.fail:
+    msg: >-
+      Custom TLS requires stream_key, stream_pem and stream_chain_pem as PEM
+      content. stream_csr is optional and is not used by Nginx at runtime.
+  when: not stream_generate_default_cert and (stream_pem == "" or stream_key == "" or stream_chain_pem == "")
+
+- name: Nginx_certs - Build subjectAltName string for the self-signed certificate
+  ansible.builtin.set_fact:
+    stream_cert_san_string: >-
+      {%- for host in stream_cert_san_hosts -%}
+      {{ 'IP:' if host is match('^\d+\.\d+\.\d+\.\d+$') else 'DNS:' }}{{ host }}{{ ',' if not loop.last }}
+      {%- endfor -%}
+  when: stream_generate_default_cert
+
+- name: Nginx_certs - Read existing self-signed certificate SANs
+  ansible.builtin.command:
+    cmd: "openssl x509 -in {{ [stream_cert_directory_path, 'stream.pem'] | path_join }} -noout -ext subjectAltName"
+  register: stream_existing_certificate_sans
+  changed_when: false
+  failed_when: false
+  when: stream_generate_default_cert
+
+- name: Nginx_certs - Identify missing SANs on an existing certificate
+  ansible.builtin.set_fact:
+    stream_missing_certificate_sans: >-
+      {{ stream_cert_san_hosts | reject('in', stream_existing_certificate_sans.stdout | default('')) | list }}
+  when:
+    - stream_generate_default_cert
+    - stream_existing_certificate_sans.rc | default(1) == 0
+
+- name: Nginx_certs - Require an explicit self-signed certificate renewal
+  ansible.builtin.assert:
+    that:
+      - stream_regenerate_self_signed_certificate_on_san_change | bool
+    fail_msg: >-
+      The existing self-signed Stream certificate does not cover:
+      {{ stream_missing_certificate_sans | join(', ') }}. Replace it through
+      the PKI process, or explicitly set
+      stream_regenerate_self_signed_certificate_on_san_change: true.
+  when:
+    - stream_generate_default_cert
+    - stream_missing_certificate_sans | default([]) | length > 0
+
+- name: Nginx_certs - Remove an explicitly renewed self-signed certificate
+  ansible.builtin.file:
+    path: "{{ [stream_cert_directory_path, item] | path_join }}"
+    state: absent
+  loop:
+    - stream.key
+    - stream.csr
+    - stream.pem
+    - stream-chain.pem
+  when:
+    - stream_generate_default_cert
+    - stream_missing_certificate_sans | default([]) | length > 0
+    - stream_regenerate_self_signed_certificate_on_san_change | bool
+  notify: "Stream - Handlers - Restart nginx services"
 
 - name: Nginx_certs - Generate OpenSSL key - default
   ansible.builtin.command:
-    cmd: "openssl genpkey -algorithm {{ stream_cert_key_type }} -out {{ [nginx_certs_directory_path, 'stream.key'] | path_join }} -pkeyopt rsa_keygen_bits:{{ stream_cert_key_size }}"
-    creates: "{{ [nginx_certs_directory_path, 'stream.key'] | path_join }}"
-  when: stream_generate_default_cert == true
-  notify: "Stream - Handlers - Restart Nginx services"
+    cmd: "openssl genpkey -algorithm {{ stream_cert_key_type }} -out {{ [stream_cert_directory_path, 'stream.key'] | path_join }} -pkeyopt rsa_keygen_bits:{{ stream_cert_key_size }}"
+    creates: "{{ [stream_cert_directory_path, 'stream.key'] | path_join }}"
+  when: stream_generate_default_cert
+  notify: "Stream - Handlers - Restart nginx services"
   register: generate_key
 
 - name: Nginx_certs - Generate OpenSSL CSR - default
   ansible.builtin.command:
     cmd: >
-      openssl req -new -key {{ [nginx_certs_directory_path, 'stream.key'] | path_join }} -out {{ [nginx_certs_directory_path, 'stream.csr'] | path_join }}
-      -subj "/C={{ stream_cert_C }}/O={{ stream_cert_O }}/OU={{ stream_cert_OU }}/CN={{ stream_cert_CN }}"
-    creates: "{{ [nginx_certs_directory_path, 'stream.csr'] | path_join }}"
-  when: stream_generate_default_cert == true
-  notify: "Stream - Handlers - Restart Nginx services"
+      openssl req -new -key {{ [stream_cert_directory_path, 'stream.key'] | path_join }} -out {{ [stream_cert_directory_path, 'stream.csr'] | path_join }}
+      -subj "/C={{ stream_cert_country }}/O={{ stream_cert_organization }}/OU={{ stream_cert_organizational_unit }}/CN={{ stream_cert_common_name }}"
+      -addext "subjectAltName={{ stream_cert_san_string }}"
+    creates: "{{ [stream_cert_directory_path, 'stream.csr'] | path_join }}"
+  when: stream_generate_default_cert
+  notify: "Stream - Handlers - Restart nginx services"
   register: generate_csr
 
 - name: Nginx_certs - Self-sign the certificate - default
   ansible.builtin.command:
     cmd: >
-      openssl x509 -req -days 365 -in {{ [nginx_certs_directory_path, 'stream.csr'] | path_join }}
-      -signkey {{ [nginx_certs_directory_path, 'stream.key'] | path_join }} -out {{ [nginx_certs_directory_path, 'stream.pem'] | path_join }}
-      -set_serial 01 -days 365 -sha256
-    creates: "{{ [nginx_certs_directory_path, 'stream.pem'] | path_join }}"
-  when: stream_generate_default_cert == true
-  notify: "Stream - Handlers - Restart Nginx services"
+      openssl x509 -req -days 365 -in {{ [stream_cert_directory_path, 'stream.csr'] | path_join }}
+      -signkey {{ [stream_cert_directory_path, 'stream.key'] | path_join }} -out {{ [stream_cert_directory_path, 'stream.pem'] | path_join }}
+      -set_serial 01 -days 365 -{{ stream_cert_hashing_algo }} -copy_extensions copy
+    creates: "{{ [stream_cert_directory_path, 'stream.pem'] | path_join }}"
+  when: stream_generate_default_cert
+  notify: "Stream - Handlers - Restart nginx services"
   register: sign_certificate
 
 - name: Nginx_certs - Create the certificate chain file - default
   ansible.builtin.copy:
-    src: "{{ [nginx_certs_directory_path, 'stream.pem'] | path_join }}"
-    dest: "{{ [nginx_certs_directory_path, 'stream-chain.pem'] | path_join }}"
-    force: yes
-    remote_src: yes
+    src: "{{ [stream_cert_directory_path, 'stream.pem'] | path_join }}"
+    dest: "{{ [stream_cert_directory_path, 'stream-chain.pem'] | path_join }}"
+    force: true
+    remote_src: true
   register: chain_pem_created
-  notify: "Stream - Handlers - Restart Nginx services"
-  when: stream_generate_default_cert == true
+  notify: "Stream - Handlers - Restart nginx services"
+  when: stream_generate_default_cert
 
-##If a certificate, its key and its trustchain have been setup
+- name: Nginx_certs - Restrict generated certificate files
+  ansible.builtin.file:
+    path: "{{ [stream_cert_directory_path, item] | path_join }}"
+    owner: root
+    group: nginx
+    mode: '0640'
+  loop:
+    - stream.key
+    - stream.csr
+    - stream.pem
+    - stream-chain.pem
+  when: stream_generate_default_cert
+
 - name: Nginx_certs - Create stream.key with provided content
   ansible.builtin.copy:
     content: "{{  stream_current_file['value']['src'] }}"
     dest: "{{  stream_current_file['value']['dest'] }}"
+    owner: root
+    group: nginx
+    mode: '0640'
   loop: "{{ stream_custom_certs | dict2items }}"
   loop_control:
     loop_var: stream_current_file
-  notify: "Stream - Handlers - Restart Nginx services"
-  when: stream_generate_default_cert == false
+  notify: "Stream - Handlers - Restart nginx services"
+  when: not stream_generate_default_cert
+  no_log: true
+  diff: false
 
-##Permissions changes : not incorporated to the cert generation to handle the cases where the certs
-##already exist or have been created using builtin.command
+- name: Nginx_certs - Preserve an optional provided CSR
+  ansible.builtin.copy:
+    content: "{{ stream_csr }}"
+    dest: "{{ [ stream_cert_directory_path, 'stream.csr' ] | path_join }}"
+    owner: root
+    group: nginx
+    mode: '0640'
+  when:
+    - not stream_generate_default_cert
+    - stream_csr | length > 0
+  no_log: true
+  diff: false
+
 - name: Nginx_certs - Set permissions and ownership of these files
   ansible.builtin.file:
     path: "{{  stream_current_file['value']['dest'] }}"
@@ -72,5 +155,9 @@
   loop: "{{ stream_custom_certs | dict2items }}"
   loop_control:
     loop_var: stream_current_file
-  notify: "Stream - Handlers - Restart Nginx services"
+  notify: "Stream - Handlers - Restart nginx services"
+  no_log: true
 
+# No flush_handlers here on purpose: the packaged nginx conf includes
+# /opt/stream/etc/conf.d/* files that config.yml has not templated yet,
+# so an early nginx -t would fail. config.yml flushes once they exist.

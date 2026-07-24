@@ -1,0 +1,5 @@
+# Licence files - never commit these!
+*.lic
+.DS_Store
+# Environment files with credentials - never commit these!
+*.env

@@ -1,13 +1,26 @@
 ---
 
+- name: Launching - Wait for MongoDB to be reachable
+  ansible.builtin.wait_for:
+    host: "{{ stream_mongodb_hostname }}"
+    port: 27017
+    timeout: 30
+    msg: "MongoDB at {{ stream_mongodb_hostname }}:27017 is not reachable"
+
 - name: Launching - Start postfix service
   ansible.builtin.systemd:
     name: postfix
     state: started
-    enabled: yes
+    enabled: true
 
-- name: Launching - Start Horizon service
+- name: Launching - Start and enable nginx service
+  ansible.builtin.systemd:
+    name: nginx
+    state: started
+    enabled: true
+
+- name: Launching - Start Stream service
   ansible.builtin.systemd:
     name: stream
     state: started
-    enabled: yes
+    enabled: true

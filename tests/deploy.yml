@@ -1,0 +1,16 @@
+---
+
+- name: Deploy Stream in HA
+  hosts: stream_nodes
+  become: true
+  gather_facts: true
+  vars_files:
+    - ../defaults/main/default_values.yml
+    - ../defaults/main/mandatory_vars.yml
+    - ../vars/main.yml
+  tasks:
+    - name: Execute Stream role tasks
+      ansible.builtin.import_tasks: ../tasks/main.yml
+  
+  handlers:
+    - ansible.builtin.import_tasks: ../handlers/main.yml

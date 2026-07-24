@@ -1,63 +1,288 @@
 ---
+
+- name: Config - Check if Stream is installed
+  ansible.builtin.stat:
+    path: /opt/stream
+  register: stream_check
+
+- name: Config - Fail if Stream not installed
+  ansible.builtin.fail:
+    msg: |
+      Stream is not installed! The /opt/stream directory does not exist.
+      This usually means the Stream RPM installation failed.
+      Please check:
+      1. Repository credentials are correct (stream_repository_username/password)
+      2. The RPM download succeeded
+      3. The RPM installation completed
+      Check the previous task output for errors.
+  when: not stream_check.stat.exists
+
+- name: Config - Ensure Stream directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - /opt/stream/etc
+    - /opt/stream/var/log
+    - /opt/stream/var/run
+
 - name: Config - Symlink
-  file:
+  ansible.builtin.file:
     src: /opt/stream/etc/stream-httpd.conf
     dest: /etc/nginx/conf.d/stream.conf
     state: link
-    force: yes
+    force: true
+  notify: "Stream - Handlers - Restart nginx services"
 
-- name: Config - Update licence
+- name: Config - Check if licence file source exists
+  ansible.builtin.stat:
+    path: "{{ stream_licence_src_path }}"
+  register: licence_file_check
+  delegate_to: localhost
+  become: false
+  when:
+    - stream_licence_src_path is defined
+    - stream_licence_src_path != ""
+    - stream_licence_src_path != "path_to_your_licence_file"
+
+- name: Config - Fail if licence file not found
+  ansible.builtin.fail:
+    msg: |
+      Licence file not found at: {{ stream_licence_src_path }}
+      Please provide a valid Stream licence file by either:
+      1. Setting STREAM_LICENCE_PATH environment variable
+      2. Setting stream_licence_src_path in your configuration
+      3. Placing the licence file at the specified path
+  when:
+    - stream_licence_src_path is defined
+    - stream_licence_src_path != ""
+    - stream_licence_src_path != "path_to_your_licence_file"
+    - licence_file_check.stat is defined
+    - not (licence_file_check.stat.exists | default(false))
+
+- name: Config - Copy licence from source file
   ansible.builtin.copy:
     src: "{{ stream_licence_src_path }}"
     dest: "{{ stream_licence_dest_path }}"
+    owner: root
+    group: stream
+    mode: '0640'
+  diff: false
+  when:
+    - stream_licence_src_path is defined
+    - stream_licence_src_path != ""
+    - stream_licence_src_path != "path_to_your_licence_file"
+    - licence_file_check.stat is defined
+    - licence_file_check.stat.exists | default(false)
 
+- name: Config - Fail if no licence path configured
+  ansible.builtin.fail:
+    msg: |
+      No licence file path configured!
+      Please provide a Stream licence file by setting:
+      - STREAM_LICENCE_PATH environment variable, or
+      - stream_licence_src_path in mandatory_vars.yml
+  when:
+    - stream_licence_src_path is not defined or stream_licence_src_path == "" or stream_licence_src_path == "path_to_your_licence_file"
+
+- name: Config - Add stream nodes to /etc/hosts (non-Docker)
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    block: |
+      {% for node in stream_nodes %}
+      {{ node.ip }} {{ node.hostname }}
+      {% endfor %}
+      {{ stream_mongodb_ip }} {{ stream_mongodb_hostname }}
+    marker: "# {mark} ANSIBLE MANAGED BLOCK - Stream Cluster"
+    create: false
+    unsafe_writes: true
+  when: ansible_facts['virtualization_type'] != "docker"
+
+- name: Config - Manage hosts for Docker environment
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '^.*\\s{{ item.hostname | regex_escape }}(?:\\s|$).*$'
+    line: "{{ item.ip }} {{ item.hostname }}"
+    state: present
+    unsafe_writes: true
+  loop: "{{ stream_nodes + [ {'ip': stream_mongodb_ip, 'hostname': stream_mongodb_hostname} ] }}"
+  loop_control:
+    label: "{{ item.hostname }}"
+  when: ansible_facts['virtualization_type'] == "docker" and (stream_nodes[0].ip | regex_search('^\d+\.\d+\.\d+\.\d+$') is not none)
+
+# Contains secrets (Play secret key, MongoDB URI): not world-readable
 - name: Config - File creation /etc/default/stream
   ansible.builtin.template:
-    src: "{{ path_to_template_default_stream }}"
-    dest: "{{ path_to_default_stream }}"
+    src: "{{ stream_template_default_stream }}"
+    dest: "{{ stream_path_to_default_stream }}"
+    owner: root
+    group: stream
+    mode: '0640'
+  diff: false
+  notify: "Stream - Handlers - Restart stream services"
 
 - name: Config - Update hosts allowed
   ansible.builtin.template:
-    src: "{{ path_to_template_hosts_allowed }}"
-    dest: "{{ path_to_hosts_allowed }}"
-    
+    src: "{{ stream_template_hosts_allowed }}"
+    dest: "{{ stream_path_to_hosts_allowed }}"
+    mode: '0644'
+  notify: "Stream - Handlers - Restart stream services"
+
 - name: Config - Update http.conf
   ansible.builtin.template:
-    src: "{{ path_to_template_http_conf }}"
-    dest: "{{ path_to_stream_http_conf }}"
+    src: "{{ stream_template_http_conf }}"
+    dest: "{{ stream_path_to_stream_http_conf }}"
+    mode: '0644'
+  notify: "Stream - Handlers - Restart nginx services"
 
 - name: Config - Update https.conf
   ansible.builtin.template:
-    src: "{{ path_to_template_https_conf }}"
-    dest: "{{ path_to_stream_https_conf }}"
+    src: "{{ stream_template_https_conf }}"
+    dest: "{{ stream_path_to_stream_https_conf }}"
+    mode: '0644'
+  notify: "Stream - Handlers - Restart nginx services"
 
-- name: Nginx_certs - Flush handlers
+- name: Config - Flush handlers
   ansible.builtin.meta: flush_handlers
 
-- name: Config - Generate the tink key on node 1
-  shell: /opt/stream/sbin/tinkey generate-keyset --out=/opt/stream/etc/stream.keyset > /opt/stream/etc/stream.keyset
+- name: Config - Copy Tinkey KMS/HSM credentials file to VM
+  ansible.builtin.copy:
+    src: "{{ stream_tink_credentials_src_path }}"
+    dest: "{{ stream_tink_credentials_path }}"
+    owner: stream
+    group: stream
+    mode: '0640'
+  when:
+    - (stream_version.split('-')[0]) is version('2.1.7', '>=')
+    - stream_tink_master_key_uri != ""
+    - stream_tink_credentials_src_path != ""
+
+- name: Config - Check whether the Stream cluster keyset already exists
+  ansible.builtin.stat:
+    path: /opt/stream/etc/stream.keyset
+    checksum_algorithm: sha256
+  register: stream_keyset_file
+  when: stream_nodes | length > 1
+
+- name: Config - Refuse incomplete HA keyset bootstrap
+  ansible.builtin.assert:
+    that:
+      - ansible_play_hosts_all | sort == (stream_nodes | map(attribute='hostname') | list | sort)
+      - not stream_keyset_file.stat.exists
+      - hostvars[item].get('stream_keyset_file', {}).get('stat', {}).get('exists', false) == false
+    fail_msg: >-
+      The Stream keyset is missing on the stable leader. A new HA keyset may
+      only be generated when every declared node is targeted and no node has
+      an existing keyset. Restore the original keyset instead of regenerating it.
+  loop: "{{ ansible_play_hosts_all }}"
+  when:
+    - stream_nodes | length > 1
+    - inventory_hostname == stream_nodes[0].hostname
+    - not stream_keyset_file.stat.exists
+
+- name: Config - Refuse divergent Stream keysets
+  ansible.builtin.assert:
+    that:
+      - hostvars[item].get('stream_keyset_file', {}).get('stat', {}).get('checksum', '') == stream_keyset_file.stat.checksum
+    fail_msg: >-
+      Stream keyset on '{{ item }}' differs from the stable leader
+      '{{ stream_nodes[0].hostname }}'. Restore a known-good keyset before
+      changing this cluster.
+  loop: "{{ ansible_play_hosts_all }}"
+  when:
+    - stream_nodes | length > 1
+    - inventory_hostname == stream_nodes[0].hostname
+    - stream_keyset_file.stat.exists
+    - item != stream_nodes[0].hostname
+    - hostvars[item].get('stream_keyset_file', {}).get('stat', {}).get('exists', false)
+  no_log: true
+
+- name: Config - Require the keyset leader when a missing keyset must be shared
+  ansible.builtin.assert:
+    that:
+      - stream_nodes[0].hostname in ansible_play_hosts_all
+    fail_msg: >-
+      Stream keyset is missing on '{{ inventory_hostname }}', but the stable
+      leader '{{ stream_nodes[0].hostname }}' is not targeted by this play.
+      Include the leader so the shared keyset can be read safely.
+  when:
+    - stream_nodes | length > 1
+    - inventory_hostname != stream_nodes[0].hostname
+    - not stream_keyset_file.stat.exists
+    - stream_nodes[0].hostname not in ansible_play_hosts_all
+
+- name: Config - Generate the tink key on the stable leader (soft mode)
+  ansible.builtin.command: /opt/evertrust/tinkey/bin/tinkey create-keyset --key-template AES256_GCM --out=/opt/stream/etc/stream.keyset
   args:
     creates: /opt/stream/etc/stream.keyset
-  when: inventory_hostname == "{{ stream_hostname_node1 }}"
+  when:
+    - inventory_hostname == stream_nodes[0].hostname
+    - stream_nodes | length > 1
+    - stream_tink_master_key_uri == "" or (stream_version.split('-')[0]) is version('2.1.7', '<')
 
-- name: Config - Copy keyset file content on control node
+- name: Config - Generate the tink key on the stable leader (KMS/HSM mode)
+  ansible.builtin.command: >-
+    /opt/evertrust/tinkey/bin/tinkey create-keyset --key-template AES256_GCM
+    --out=/opt/stream/etc/stream.keyset
+    --master-key-uri "{{ stream_tink_master_key_uri }}"
+    {{ '--credential "' + stream_tink_credentials_path + '"' if stream_tink_credentials_src_path != '' else '' }}
+  args:
+    creates: /opt/stream/etc/stream.keyset
+  when:
+    - inventory_hostname == stream_nodes[0].hostname
+    - stream_nodes | length > 1
+    - (stream_version.split('-')[0]) is version('2.1.7', '>=')
+    - stream_tink_master_key_uri != ""
+
+- name: Config - Read keyset file from the stable leader
   ansible.builtin.slurp:
     src: /opt/stream/etc/stream.keyset
   register: stream_keyset
-  when: inventory_hostname == "{{ stream_hostname_node1 }}"
-  run_once: true
+  no_log: true
+  when:
+    - inventory_hostname == stream_nodes[0].hostname
+    - stream_nodes | length > 1
 
-- name: Config - Distribute the file to other nodes
+- name: Config - Distribute a missing keyset to other nodes
   ansible.builtin.copy:
-    content: "{{ (stream_keyset['content'] | b64decode) }}"
+    content: "{{ hostvars[stream_nodes[0].hostname]['stream_keyset']['content'] | b64decode }}"
     dest: "/opt/stream/etc/stream.keyset"
-  when: inventory_hostname != "{{ stream_hostname_node1 }}"
+    owner: stream
+    group: stream
+    mode: '0640'
+  no_log: true
+  diff: false
+  when:
+    - inventory_hostname != stream_nodes[0].hostname
+    - stream_nodes | length > 1
+    - not stream_keyset_file.stat.exists
+    - stream_nodes[0].hostname in ansible_play_hosts_all
 
-- name: Config - Set permissions and ownership of these files
+- name: Config - Generate keyset for standalone node (soft mode)
+  ansible.builtin.command: /opt/evertrust/tinkey/bin/tinkey create-keyset --key-template AES256_GCM --out=/opt/stream/etc/stream.keyset
+  args:
+    creates: /opt/stream/etc/stream.keyset
+  when:
+    - stream_nodes | length == 1
+    - stream_tink_master_key_uri == "" or (stream_version.split('-')[0]) is version('2.1.7', '<')
+
+- name: Config - Generate keyset for standalone node (KMS/HSM mode)
+  ansible.builtin.command: >-
+    /opt/evertrust/tinkey/bin/tinkey create-keyset --key-template AES256_GCM
+    --out=/opt/stream/etc/stream.keyset
+    --master-key-uri "{{ stream_tink_master_key_uri }}"
+    {{ '--credential "' + stream_tink_credentials_path + '"' if stream_tink_credentials_src_path != '' else '' }}
+  args:
+    creates: /opt/stream/etc/stream.keyset
+  when:
+    - stream_nodes | length == 1
+    - (stream_version.split('-')[0]) is version('2.1.7', '>=')
+    - stream_tink_master_key_uri != ""
+
+- name: Config - Set permissions and ownership of keyset file
   ansible.builtin.file:
     path: "/opt/stream/etc/stream.keyset"
     owner: stream
     group: stream
     mode: '0640'
-
-

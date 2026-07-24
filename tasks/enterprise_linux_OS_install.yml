@@ -1,49 +1,143 @@
 ---
 
 - name: Enterprise_linux_OS_install - Install prerequisites packages
-  ansible.builtin.yum:
+  ansible.builtin.dnf:
     name: "{{ stream_dependencies_list }}"
     state: present
     update_cache: true
 
-- name: Enterprise_linux_OS_install - Check SELinux status
-  command: getenforce
-  register: selinux_status
+# The Stream RPM does not declare a Java dependency: Stream and Tinkey both
+# rely on the system JVM, so fail early with a clear message if it is missing
+- name: Enterprise_linux_OS_install - Verify the Java runtime is available
+  ansible.builtin.command: java -version
+  register: stream_java_check
+  changed_when: false
+  failed_when: stream_java_check.rc != 0
 
-- name: Enterprise_linux_OS_install - Set SELinux to permissive mode if it is enforcing
-  ansible.posix.selinux:
-    policy: targeted
-    state: permissive
-  when: selinux_status['stdout'] == "Enforcing"
+- name: Enterprise_linux_OS_install - Check SELinux status
+  ansible.builtin.command: getenforce
+  register: selinux_status
+  changed_when: false
+
+- name: Enterprise_linux_OS_install - Allow nginx network connections when SELinux is enabled
+  ansible.posix.seboolean:
+    name: httpd_can_network_connect
+    state: true
+    persistent: true
+  when: selinux_status.stdout != "Disabled"
+
+- name: Enterprise_linux_OS_install - Query installed Stream package version
+  ansible.builtin.command:
+    argv: [rpm, -q, --qf, '%{VERSION}', stream]
+  register: stream_installed_version
+  changed_when: false
+  failed_when: false
+
+- name: Enterprise_linux_OS_install - Determine whether the requested Stream version is installed
+  ansible.builtin.set_fact:
+    stream_rpm_needs_install: >-
+      {{ stream_installed_version.rc != 0
+         or stream_installed_version.stdout | trim != (stream_version.split('-')[0]) }}
 
 - name: Enterprise_linux_OS_install - Temporary directory creation
   ansible.builtin.tempfile:
     state: directory
     prefix: stream_
   register: stream_temp_install_directory
+  when: stream_rpm_needs_install
 
 - name: Enterprise_linux_OS_install - Download Stream's rpm
   ansible.builtin.get_url:
     url: "{{ stream_pkg_uri }}"
     dest: "{{ stream_temp_install_directory['path'] }}"
-    username: "{{ sonatype_username }}"
-    password: '{{ sonatype_pwd }}'
+    username: "{{ stream_repository_username }}"
+    password: '{{ stream_repository_password }}'
+    checksum: "{{ stream_pkg_checksum | default(omit, true) }}"
+    timeout: 60
+  register: stream_rpm_download
+  until: stream_rpm_download is succeeded
+  retries: 3
+  delay: 5
+  when: stream_rpm_needs_install
 
 - name: Enterprise_linux_OS_install - Install Stream's rpm
-  ansible.builtin.yum:
+  ansible.builtin.dnf:
     name: "{{ [ stream_temp_install_directory['path'], (stream_pkg_uri | basename) ] | path_join }}"
     state: present
-    disable_gpg_check: yes
-  become: yes
+    allow_downgrade: true
+    disable_gpg_check: "{{ stream_pkg_disable_gpg_check }}"
+  become: true
+  when: stream_rpm_needs_install
+
+- name: Enterprise_linux_OS_install - Check if Tinkey is already installed
+  ansible.builtin.stat:
+    path: /opt/evertrust/tinkey/bin/tinkey
+  register: tinkey_installed
+
+- name: Enterprise_linux_OS_install - Create temp directory for Tinkey
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: stream_tinkey_
+  register: stream_tinkey_temp_directory
+  when: not tinkey_installed.stat.exists
+
+- name: Enterprise_linux_OS_install - Download Tinkey RPM
+  ansible.builtin.get_url:
+    url: "{{ stream_tinkey_pkg_uri }}"
+    dest: "{{ [ stream_tinkey_temp_directory['path'], (stream_tinkey_pkg_uri | basename) ] | path_join }}"
+    username: "{{ stream_repository_username }}"
+    password: '{{ stream_repository_password }}'
+    checksum: "{{ stream_tinkey_pkg_checksum | default(omit, true) }}"
+    timeout: 60
+  register: tinkey_rpm_download
+  until: tinkey_rpm_download is succeeded
+  retries: 3
+  delay: 5
+  when: not tinkey_installed.stat.exists
+
+- name: Enterprise_linux_OS_install - Install Tinkey RPM
+  ansible.builtin.dnf:
+    name: "{{ [ stream_tinkey_temp_directory['path'], (stream_tinkey_pkg_uri | basename) ] | path_join }}"
+    state: present
+    disable_gpg_check: "{{ stream_tinkey_disable_gpg_check }}"
+  when: not tinkey_installed.stat.exists
+
+- name: Enterprise_linux_OS_install - Check if mongosh is already installed
+  ansible.builtin.shell: rpm -qa | grep -qi mongosh
+  register: mongosh_installed
+  changed_when: false
+  failed_when: false
+  args:
+    executable: /bin/bash
+
+- name: Enterprise_linux_OS_install - Ensure mongosh install directory exists
+  ansible.builtin.file:
+    path: /tmp/stream-mongosh-install
+    state: directory
+    mode: '0755'
+  when: mongosh_installed.rc != 0
 
 - name: Enterprise_linux_OS_install - Download mongodb-mongosh RPM
   ansible.builtin.get_url:
-    url: "{{ mongodb_org_repo_uri }}"
-    dest: "{{ [ stream_temp_install_directory['path'], (mongodb_org_repo_uri | basename) ] | path_join }}"
+    url: "{{ stream_mongodb_shell_package_uri }}"
+    dest: "/tmp/stream-mongosh-install/{{ stream_mongodb_shell_package_uri | basename }}"
+    checksum: "{{ stream_mongodb_shell_package_checksum | default(omit, true) }}"
+    timeout: 60
+  register: mongosh_rpm_download
+  until: mongosh_rpm_download is succeeded
+  retries: 3
+  delay: 5
+  when: mongosh_installed.rc != 0
 
-- name: Enterprise_linux_OS_install - Install MongoDB RPMs
-  ansible.builtin.yum:
-    name: "{{ [ stream_temp_install_directory['path'], (mongodb_org_repo_uri | basename) ] | path_join }}"
+- name: Enterprise_linux_OS_install - Import MongoDB RPM signing key
+  ansible.builtin.rpm_key:
+    key: "{{ stream_mongodb_shell_gpgkey }}"
     state: present
-    disable_gpg_check: yes
-    skip_broken: yes
+  when: mongosh_installed.rc != 0
+
+- name: Enterprise_linux_OS_install - Install Mongosh RPMs
+  ansible.builtin.dnf:
+    name: "/tmp/stream-mongosh-install/{{ stream_mongodb_shell_package_uri | basename }}"
+    state: present
+    disable_gpg_check: "{{ stream_mongodb_shell_disable_gpg_check }}"
+  when: mongosh_installed.rc != 0

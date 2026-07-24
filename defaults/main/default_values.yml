@@ -1,40 +1,87 @@
 ---
-# defaults file for stream
 
-stream_version: 2.5.7-1
+# Stream and Tinkey versions are defined in defaults/main/mandatory_vars.yml
+# (overridable via the STREAM_VERSION environment variable)
 
+# Licence file path
 stream_licence_dest_path: /opt/stream/etc/stream.lic
-nginx_certs_directory_path: /etc/nginx/ssl
+
+# By default, missing application secrets fail the deployment. Set this to
+# true only for an initial deployment to generate 128-character hexadecimal
+# values once; generated values are persisted root-only on every node.
+stream_generate_missing_secrets: false
+stream_generated_secrets_path: /etc/evertrust/stream-generated-secrets.yml
+
+# SSL/TLS certificate configuration
+stream_cert_directory_path: /etc/nginx/ssl
 stream_cert_key_size: 4096
 stream_cert_key_type: RSA
-stream_cert_C: FR
-stream_cert_O: org
-stream_cert_OU: ou
-stream_cert_CN: cn
-stream_hashing_algo: "sha256"
-path_to_template_default_stream: etc_default_stream.j2
-path_to_template_etc_hosts: etc_hosts.j2
-path_to_template_hosts_allowed: hosts_allowed.j2
-path_to_template_http_conf: http_conf.j2
-path_to_template_https_conf: https_conf.j2
-path_to_default_stream: /etc/default/stream
-path_to_etc_hosts: /etc/hosts
-path_to_hosts_allowed: /opt/stream/etc/conf.d/stream-extra.conf
-path_to_stream_http_conf: /opt/stream/etc/conf.d/stream-http.conf
-path_to_stream_https_conf: /opt/stream/etc/conf.d/stream-https.conf
+stream_cert_country: FR
+stream_cert_organization: org
+stream_cert_organizational_unit: ou
+stream_cert_common_name: cn
+stream_cert_hashing_algo: "sha256"
+# SANs of the generated self-signed certificate: all node hostnames + extra allowed hosts
+stream_cert_san_hosts: "{{ ((stream_nodes | map(attribute='hostname') | list) + (stream_extra_allowed_hosts | default([]))) | unique }}"
+# Certificates are not silently replaced when the inventory SAN set changes.
+stream_regenerate_self_signed_certificate_on_san_change: false
 
+# Template names
+stream_template_default_stream: etc_default_stream.j2
+stream_template_hosts_allowed: hosts_allowed.j2
+stream_template_http_conf: http_conf.j2
+stream_template_https_conf: https_conf.j2
+
+# Paths to configuration files inside the VM
+stream_path_to_default_stream: /etc/default/stream
+stream_path_to_hosts_allowed: /opt/stream/etc/conf.d/stream-extra.conf
+stream_path_to_stream_http_conf: /opt/stream/etc/conf.d/stream-http.conf
+stream_path_to_stream_https_conf: /opt/stream/etc/conf.d/stream-https.conf
+
+# Certificate generation and custom certs
 stream_generate_default_cert: true
-stream_csr: "" #path to the web server certificate csr
-stream_pem: "" #path to the web server certificate pem
-stream_key: "" #path to the key
-stream_chain_pem: "" #path to the certificate's trust chain
+stream_csr: "" # optional CSR content, retained only for operator reference
+stream_pem: "" # PEM certificate content (not a controller file path)
+stream_key: "" # PEM private-key content (not a controller file path)
+stream_chain_pem: "" # PEM full-chain content (not a controller file path)
 
-web_server: nginx
+# Web server
+stream_web_server: nginx
 
+# Tinkey configuration
+# Soft mode (default): leave stream_tink_master_key_uri empty — keyset generated as plaintext locally
+# KMS mode (GCP/AWS): set stream_tink_master_key_uri to the KMS key URI
+#   stream_tink_credentials_path = dest path of KMS credentials file on the VM
+#   stream_tink_credentials_src_path = source path of KMS credentials file on the Ansible controller
+# HSM mode (PKCS#11): set stream_tink_master_key_uri to pkcs11:// URI, leave credentials empty
+stream_tink_master_key_uri: "{{ lookup('env', 'STREAM_TINK_MASTER_KEY_URI') }}"
+stream_tink_credentials_path: "{{ lookup('env', 'STREAM_TINK_CREDENTIALS_PATH') | default('/opt/stream/etc/tink-credentials.json', true) }}"
+stream_tink_credentials_src_path: "{{ lookup('env', 'STREAM_TINK_CREDENTIALS_SRC_PATH') | default('', true) }}"
+
+# Explicit CIDRs/IPs allowed to reach the HA-only cluster ports. When empty,
+# the role derives addresses from facts for the declared Stream nodes.
+stream_firewall_cluster_sources: []
+stream_remove_legacy_public_cluster_firewall_rules: false
+
+# Extra allowed hosts for Play filter (e.g. load balancer hostname, "127.0.0.1" for local testing)
+stream_extra_allowed_hosts: []
+
+# Post-deployment health checks
+stream_healthcheck_enabled: true
+stream_healthcheck_retries: 30      # max attempts while waiting for the app to come up
+stream_healthcheck_delay: 10        # seconds between attempts
+stream_healthcheck_timeout: 300     # seconds to wait for the internal API port to open
+
+# Java runtime: the Stream RPM does not declare a Java dependency, yet Stream
+# (and Tinkey, used for keyset generation) run on the system JVM - Java 17
+stream_java_package: java-17-openjdk-headless
+
+# System dependencies
 stream_dependencies_list:
-  - "{{ web_server }}"
+  - wget
+  - epel-release
+  - "{{ stream_web_server }}"
   - postfix
   - firewalld
-
-
-
+  - python3-libsemanage
+  - "{{ stream_java_package }}"

@@ -1,16 +1,80 @@
 ---
 
+- name: Main - Resolve application secrets
+  ansible.builtin.include_tasks: secrets.yml
+
+- name: Main - Fail if mandatory secret keys are not set
+  ansible.builtin.fail:
+    msg: |
+      Missing mandatory application secret(s):
+      {% for secret in stream_missing_secrets %}
+        - {{ secret.name }} (env var: {{ secret.env }})
+      {% endfor %}
+      Provide them explicitly or set stream_generate_missing_secrets: true for
+      a first deployment. Generated values must be saved in a Vault or secret
+      manager immediately after deployment.
+  vars:
+    stream_missing_secrets: >-
+      {{ [
+        { 'name': 'stream_play_http_secret_key', 'env': 'STREAM_PLAY_HTTP_SECRET_KEY', 'value': stream_play_http_secret_key },
+        { 'name': 'stream_default_ssv_key', 'env': 'STREAM_DEFAULT_SSV_KEY', 'value': stream_default_ssv_key },
+        { 'name': 'stream_event_seal_secret', 'env': 'STREAM_EVENT_SEAL_SECRET', 'value': stream_event_seal_secret }
+      ] | selectattr('value', 'search', '^$|^CHANGE_THIS') | list }}
+  when: stream_missing_secrets | length > 0
+  run_once: true
+
+- name: Main - Require checksums when bypassing RPM signature verification
+  ansible.builtin.assert:
+    that: item.checksum | length > 0
+    fail_msg: >-
+      {{ item.name }} bypasses RPM signature verification. Provide its trusted
+      sha256 checksum instead.
+  loop:
+    - { name: Stream, disabled: "{{ stream_pkg_disable_gpg_check }}", checksum: "{{ stream_pkg_checksum }}" }
+    - { name: Tinkey, disabled: "{{ stream_tinkey_disable_gpg_check }}", checksum: "{{ stream_tinkey_pkg_checksum }}" }
+    - { name: mongosh, disabled: "{{ stream_mongodb_shell_disable_gpg_check }}", checksum: "{{ stream_mongodb_shell_package_checksum }}" }
+  when: item.disabled | bool
+  run_once: true
+
+- name: Main - Set stream_hostname_node to current inventory hostname
+  ansible.builtin.set_fact:
+    stream_hostname_node: "{{ inventory_hostname }}"
+
+- name: Main - Find node number in stream_nodes list
+  ansible.builtin.set_fact:
+    node_number: "{{ idx }}"
+  loop: "{{ stream_nodes }}"
+  loop_control:
+    index_var: idx
+  when:
+    - item.hostname == inventory_hostname
+    - node_number is not defined
+
+- name: Main - Fail if node not found
+  ansible.builtin.fail:
+    msg: "Could not find {{ inventory_hostname }} in stream_nodes list"
+  when: node_number is not defined
+
+- name: Main - Show configuration
+  ansible.builtin.debug:
+    msg: "Node configured as {{ stream_hostname_node }} with index {{ node_number }}"
+
 - name: Installation for Enterprise Linux OS
-  include_tasks: enterprise_linux_OS_install.yml
+  ansible.builtin.include_tasks: enterprise_linux_OS_install.yml
 
 - name: Generate and/or config the Nginx certs
-  include_tasks: nginx_certs.yml
-
-#- name: Configure the firewalld's configuration, mainly for testing purposes
-#  include_tasks: firewall_config.yml
+  ansible.builtin.include_tasks: nginx_certs.yml
 
 - name: Edit config files
-  include_tasks: config.yml
+  ansible.builtin.include_tasks: config.yml
+
+- name: Configure firewall
+  ansible.builtin.include_tasks: firewall.yml
+  when: stream_configure_firewall | default(true)
 
 - name: Launch Stream and its necessary services
-  include_tasks: launching.yml
+  ansible.builtin.include_tasks: launching.yml
+
+- name: Verify the deployment health
+  ansible.builtin.include_tasks: healthcheck.yml
+  when: stream_healthcheck_enabled | default(true)

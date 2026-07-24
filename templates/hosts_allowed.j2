@@ -1,5 +1,19 @@
-# Define custom configuration for play/akka/mongo/stream here
-play.filters.hosts.allowed.4="{{ stream_hostname_node1 }}"
-play.filters.hosts.allowed.5="{{ stream_hostname_node2 }}"
-play.filters.hosts.allowed.6="{{ stream_hostname_node3 }}"
-play.filters.hosts.allowed.7="{{ load_balancer_hostname }}"
+{% set start_index = 4 %}
+{% for node in stream_nodes %}
+play.filters.hosts.allowed.{{ start_index + loop.index0 }}="{{ node.hostname }}"
+{% endfor %}
+{% for host in stream_extra_allowed_hosts | default([]) %}
+play.filters.hosts.allowed.{{ start_index + stream_nodes | length + loop.index0 }}="{{ host }}"
+{% endfor %}
+
+# Stream switched from Akka to Pekko in 2.1.1. Keep the legacy namespace for
+# older packages so an HA cluster receives a configuration its runtime reads.
+{% if stream_nodes | length > 1 %}
+{% set cluster_namespace = 'pekko' if (stream_version.split('-')[0]) is version('2.1.1', '>=') else 'akka' %}
+{{ cluster_namespace }}.cluster.split-brain-resolver {
+    active-strategy = "lease-majority"
+    lease-majority {
+      lease-implementation = "lease.mongo"
+    }
+}
+{% endif %}
