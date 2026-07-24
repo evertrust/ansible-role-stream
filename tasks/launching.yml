@@ -13,6 +13,12 @@
     state: started
     enabled: true
 
+- name: Launching - Start and enable nginx service
+  ansible.builtin.systemd:
+    name: nginx
+    state: started
+    enabled: true
+
 - name: Launching - Start Stream service
   ansible.builtin.systemd:
     name: stream

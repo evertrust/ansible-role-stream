@@ -16,8 +16,8 @@ platforms:
     networks:
       - name: stream-network
     published_ports:
-      - "9001:9000"
-      - "4431:443"
+      - "9101:9000"
+      - "4441:443"
     groups:
       - stream_nodes
 
@@ -33,8 +33,8 @@ platforms:
     networks:
       - name: stream-network
     published_ports:
-      - "9002:9000"
-      - "4432:443"
+      - "9102:9000"
+      - "4442:443"
     groups:
       - stream_nodes
 #  - name: stream-node3
@@ -48,8 +48,8 @@ platforms:
 #    networks:
 #      - name: stream-network
 #    published_ports:
-#      - "9003:9000"
-#      - "4433:443"
+#      - "9103:9000"
+#      - "4443:443"
 #    groups:
 #      - stream_nodes
 
@@ -64,8 +64,8 @@ platforms:
 #    networks:
 #      - name: stream-network
 #    published_ports:
-#      - "9004:9000"
-#      - "4434:443"
+#      - "9104:9000"
+#      - "4444:443"
 #    groups:
 #      - stream_nodes
 
@@ -80,13 +80,13 @@ platforms:
 #    networks:
 #      - name: stream-network
 #    published_ports:
-#      - "9005:9000"
-#      - "4435:443"
+#      - "9105:9000"
+#      - "4445:443"
 #    groups:
 #      - stream_nodes
 
   # MongoDB database server
-  - name: mongodb-database
+  - name: stream-mongodb
     image: mongo:8.0
     command: mongod --bind_ip_all
     environment:
@@ -95,7 +95,7 @@ platforms:
     networks:
       - name: stream-network
     published_ports:
-      - "27017:27017"
+      - "27117:27017"  # host port shifted to coexist with the horizon molecule scenario
     groups:
       - mongodb
 
@@ -115,24 +115,19 @@ provisioner:
         ansible_connection: docker
       stream-node2:
         ansible_connection: docker
-      mongodb-database:
+      stream-mongodb:
         ansible_connection: docker
     group_vars:
       all:
-        # Stream secret keys - fixed values for molecule testing (override via env vars in production)
-        stream_play_http_secret_key: "{{ lookup('env', 'STREAM_PLAY_HTTP_SECRET_KEY') | default('MoleculeTestPlayHttpSecretKeyForStreamDoNotUseInProduction12345', true) }}"
-        stream_default_ssv_key: "{{ lookup('env', 'STREAM_DEFAULT_SSV_KEY') | default('MoleculeTestDefaultSSVKeyForStreamDoNotUseInProduction1234567890', true) }}"
-        stream_event_seal_secret: "{{ lookup('env', 'STREAM_EVENT_SEAL_SECRET') | default('MoleculeTestEventSealSecretForStreamDoNotUseInProduction123456', true) }}"
+        # Exercise the opt-in generated-secret path by default. Setting any
+        # of these environment variables still verifies customer-provided values.
+        stream_generate_missing_secrets: true
+        stream_play_http_secret_key: "{{ lookup('env', 'STREAM_PLAY_HTTP_SECRET_KEY') | default('', true) }}"
+        stream_default_ssv_key: "{{ lookup('env', 'STREAM_DEFAULT_SSV_KEY') | default('', true) }}"
+        stream_event_seal_secret: "{{ lookup('env', 'STREAM_EVENT_SEAL_SECRET') | default('', true) }}"
 
-        # Stream package installation
-        stream_version: 2.1.7
-        stream_pkg_uri: "https://repo.evertrust.io/repository/stream-rpm/stream-{{ stream_version }}-1.noarch.rpm"
-        stream_repository_username: "{{ lookup('env', 'EVERTRUST_REPO_USERNAME') | default('CHANGE_THIS_repository_username', true) }}"
-        stream_repository_password: "{{ lookup('env', 'EVERTRUST_REPO_PASSWORD') | default('CHANGE_THIS_repository_password', true) }}"
-
-        # Tinkey installation
-        stream_tinkey_version: 1.12.0.1
-        stream_tinkey_pkg_uri: "https://repo.evertrust.io/repository/tinkey-rpm/tinkey-{{ stream_tinkey_version }}-1.noarch.rpm" #please check on the repo for the version, as it could be x86_64 or aarch64
+        # Stream/Tinkey versions, package URIs and repository credentials come from
+        # the role defaults (override via STREAM_VERSION / EVERTRUST_REPO_* env vars)
 
         # Tinkey KMS - requires stream_version >= 2.1.7
         # Soft mode by default (stream_version < 2.1.7 always uses soft mode regardless of URI)
@@ -147,8 +142,8 @@ provisioner:
         # MongoDB configuration - credentials match the Docker container initialization
         stream_mongodb_username: "{{ lookup('env', 'STREAM_MONGODB_USERNAME') | default('admin', true) }}"
         stream_mongodb_password: "{{ lookup('env', 'STREAM_MONGODB_PASSWORD') | default('evertrust123', true) }}"
-        stream_mongodb_hostname: mongodb-database
-        stream_mongodb_ip: mongodb-database
+        stream_mongodb_hostname: stream-mongodb
+        stream_mongodb_ip: stream-mongodb
 
         # Cluster nodes configuration
         stream_nodes:

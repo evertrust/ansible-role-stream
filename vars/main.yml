@@ -7,9 +7,6 @@ stream_custom_certs:
   pem:
     src: "{{ stream_pem }}"
     dest: "{{ [ stream_cert_directory_path, 'stream.pem' ] | path_join }}"
-  csr:
-    src: "{{ stream_csr }}"
-    dest: "{{ [ stream_cert_directory_path, 'stream.csr' ] | path_join }}"
   chain_pem:
     src: "{{ stream_chain_pem }}"
     dest: "{{ [ stream_cert_directory_path, 'stream-chain.pem' ] | path_join }}"

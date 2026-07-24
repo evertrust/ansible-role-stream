@@ -15,7 +15,7 @@
     - name: Wait for MongoDB to be ready
       delegate_to: localhost
       ansible.builtin.command: >
-        docker exec mongodb-database mongosh
+        docker exec stream-mongodb mongosh
         "mongodb://admin:evertrust123@localhost:27017/admin"
         --eval "db.adminCommand('ping')"
         --quiet
@@ -28,7 +28,7 @@
     - name: Create application MongoDB user
       delegate_to: localhost
       ansible.builtin.command: >
-        docker exec mongodb-database mongosh
+        docker exec stream-mongodb mongosh
         "mongodb://admin:evertrust123@localhost:27017/admin"
         --eval "try { db.createUser({ user: '{{ stream_mongodb_username }}', pwd: '{{ stream_mongodb_password }}', roles: [{ role: 'readWriteAnyDatabase', db: 'admin' }] }) } catch(e) { if (e.code !== 51003) throw e }"
         --quiet

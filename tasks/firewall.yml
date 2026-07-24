@@ -5,7 +5,7 @@
     manager: auto
 
 - name: Firewall - Install firewalld if not present
-  ansible.builtin.yum:
+  ansible.builtin.dnf:
     name: firewalld
     state: present
   when: "'firewalld' not in ansible_facts.packages"
@@ -23,32 +23,124 @@
     state: enabled
     immediate: true
 
-- name: Firewall - Open HTTP port (80)
+- name: Firewall - Open HTTPS port
   ansible.posix.firewalld:
-    service: http
+    port: 443/tcp
     permanent: true
     state: enabled
     immediate: true
 
-- name: Firewall - Open HTTPS port (443)
+# Stream exposes CRL, KRL, AIA, OCSP and TSA endpoints through the packaged
+# HTTP vhost.  These publication endpoints must remain reachable on port 80.
+- name: Firewall - Open HTTP publication port
   ansible.posix.firewalld:
-    service: https
+    port: 80/tcp
     permanent: true
     state: enabled
     immediate: true
 
-- name: Firewall - Open Akka Management HTTP port (7626)
-  ansible.posix.firewalld:
-    port: "{{ stream_akka_discovery_port }}/tcp"
-    permanent: true
-    state: enabled
-    immediate: true
+- name: Firewall - Derive cluster sources from targeted nodes
+  ansible.builtin.set_fact:
+    stream_derived_firewall_cluster_sources: >-
+      {{ (stream_derived_firewall_cluster_sources | default([]))
+         + [stream_firewall_source_candidate] }}
+  vars:
+    stream_firewall_source_candidate: >-
+      {{ hostvars.get(item.hostname, {}).get('ansible_default_ipv4', {}).get(
+           'address', hostvars.get(item.hostname, {}).get(
+           'ansible_host', item.ip | default(''))) }}
+  loop: "{{ stream_nodes }}"
+  when:
+    - stream_nodes | length > 1
+    - stream_firewall_source_candidate is match('^([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?$') or ':' in stream_firewall_source_candidate
+
+- name: Firewall - Select effective cluster sources
+  ansible.builtin.set_fact:
+    stream_effective_firewall_cluster_sources: >-
+      {{ (stream_firewall_cluster_sources
+          + (stream_derived_firewall_cluster_sources | default([]))) | unique | list }}
   when: stream_nodes | length > 1
 
-- name: Firewall - Open Akka Artery port for cluster communication (17355)
+- name: Firewall - Require private sources for HA cluster ports
+  ansible.builtin.assert:
+    that:
+      - stream_effective_firewall_cluster_sources | length > 0
+      - "'0.0.0.0' not in stream_effective_firewall_cluster_sources"
+      - "'0.0.0.0/0' not in stream_effective_firewall_cluster_sources"
+      - "'::' not in stream_effective_firewall_cluster_sources"
+      - "'::/0' not in stream_effective_firewall_cluster_sources"
+      - stream_effective_firewall_cluster_sources | select('search', '/0$') | list | length == 0
+    fail_msg: >-
+      Stream HA cluster ports are never opened publicly. Provide
+      stream_firewall_cluster_sources as IPs/CIDRs, or ensure Ansible gathers
+      an IPv4/IPv6 address for every declared Stream node. Set
+      stream_configure_firewall: false when Terraform owns host firewalling.
+  when: stream_nodes | length > 1
+
+- name: Firewall - Read the previously role-managed cluster sources
+  ansible.builtin.slurp:
+    src: /etc/evertrust/stream-firewall-cluster-sources.yml
+  register: stream_previous_firewall_sources_file
+  failed_when: false
+  changed_when: false
+  no_log: true
+  when: stream_nodes | length > 1
+
+- name: Firewall - Decode the previously role-managed cluster sources
+  ansible.builtin.set_fact:
+    stream_previous_firewall_cluster_sources: >-
+      {{ stream_previous_firewall_sources_file.content | b64decode | from_yaml
+         if stream_previous_firewall_sources_file.content is defined else [] }}
+  no_log: true
+  when: stream_nodes | length > 1
+
+- name: Firewall - Remove obsolete role-managed HA rules
   ansible.posix.firewalld:
-    port: "{{ stream_akka_artery_port }}/tcp"
+    rich_rule: 'rule family="{{ "ipv6" if ":" in item.0 else "ipv4" }}" source address="{{ item.0 }}" port port="{{ item.1 }}" protocol="tcp" accept'
+    permanent: true
+    state: disabled
+    immediate: true
+  loop: "{{ stream_previous_firewall_cluster_sources | product([stream_akka_discovery_port, stream_akka_artery_port]) | list }}"
+  when:
+    - stream_nodes | length > 1
+    - item.0 not in stream_effective_firewall_cluster_sources
+
+- name: Firewall - Allow HA ports only from cluster sources
+  ansible.posix.firewalld:
+    rich_rule: 'rule family="{{ "ipv6" if ":" in item.0 else "ipv4" }}" source address="{{ item.0 }}" port port="{{ item.1 }}" protocol="tcp" accept'
     permanent: true
     state: enabled
     immediate: true
+  loop: "{{ stream_effective_firewall_cluster_sources | product([stream_akka_discovery_port, stream_akka_artery_port]) | list }}"
   when: stream_nodes | length > 1
+
+- name: Firewall - Ensure the role state directory exists
+  ansible.builtin.file:
+    path: /etc/evertrust
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  when: stream_nodes | length > 1
+
+- name: Firewall - Persist the role-managed HA source set
+  ansible.builtin.copy:
+    content: "{{ stream_effective_firewall_cluster_sources | to_nice_yaml(indent=2) }}"
+    dest: /etc/evertrust/stream-firewall-cluster-sources.yml
+    owner: root
+    group: root
+    mode: '0600'
+  when: stream_nodes | length > 1
+
+- name: Firewall - Remove legacy public HA ports on explicit migration
+  ansible.posix.firewalld:
+    port: "{{ item }}/tcp"
+    permanent: true
+    state: disabled
+    immediate: true
+  loop:
+    - "{{ stream_akka_discovery_port }}"
+    - "{{ stream_akka_artery_port }}"
+  when:
+    - stream_nodes | length > 1
+    - stream_remove_legacy_public_cluster_firewall_rules | bool

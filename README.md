@@ -3,7 +3,7 @@ Evertrust Stream
 
 Requirements
 ------------
-To be able to use this role you have to previously provision VMs running on **CentOS/RHEL** and meeting the requirements from the official Evertrust documentation.
+To use this role, provision **EL9** VMs (RHEL, Rocky Linux or AlmaLinux) meeting the requirements from the official Evertrust documentation.
 A root access to these VMs is mandatory, as per a normal RPM install of Stream. You will have to configure your Ansible playbook to use these accounts while playing the role.
 
 **IMPORTANT:** A running instance of MongoDB is also necessary. MongoDB should be accessible from all Stream nodes.
@@ -50,9 +50,10 @@ Note: The files/ directories are not included in the repository and must be crea
 | Port/Service | Purpose | When Opened |
 |--------------|---------|-------------|
 | **22 (SSH)** | Remote administration | Always |
+| **80** | HTTP publication endpoints (CRL, KRL, AIA, OCSP, TSA) | Always |
 | **443** | HTTPS web access | Always |
-| **7626** | Akka Management (cluster discovery) | Only for HA (2+ nodes) |
-| **17355** | Akka Artery (cluster communication) | Only for HA (2+ nodes) |
+| **7626** | Akka Management (cluster discovery) | HA only; restricted to cluster IPs/CIDRs |
+| **17355** | Akka Artery (cluster communication) | HA only; restricted to cluster IPs/CIDRs |
 
 **Note:** Port 9000 (Stream application) is bound to `127.0.0.1` only and is NOT exposed externally. Nginx acts as a reverse proxy on port 443.
 
@@ -64,19 +65,22 @@ Note: The files/ directories are not included in the repository and must be crea
 
 The following table regroups the data that you have to provide the Ansible role with for the deployment and configuration to work properly.
 
-**IMPORTANT:** All these variables must be configured in `defaults/main/mandatory_vars.yml` with real values before deployment.
+**IMPORTANT:** Mandatory secrets must be provided before deployment unless `stream_generate_missing_secrets: true` is explicitly set for an initial deployment. Other variables have working defaults and can be overridden in the inventory.
+
+The supplied `stream.env.example` can be copied to an ignored `stream.env` file and exported before deployment. Secrets may instead be supplied through an Ansible Vault, inventory variables or extra-vars.
 
 | Key | Value Type |
 |-----|------------|
-| `stream_play_http_secret_key` | Random string, 128 characters, may include `@`, `!`, `#` |
-| `stream_default_ssv_key` | Random string, 128 characters, may include `@`, `!`, `#` |
-| `stream_event_seal_secret` | Random string, 128 characters, may include `@`, `!`, `#` |
-| `stream_version` | Stream version (e.g., `2.1.7`) |
-| `stream_pkg_uri` | URL where you store the Stream RPM (check architecture: x86_64 or aarch64) |
+| `stream_play_http_secret_key` | Required unless generation is explicitly enabled. Recommended: 128 random hexadecimal characters. |
+| `stream_default_ssv_key` | Required unless generation is explicitly enabled. Recommended: 128 random hexadecimal characters. |
+| `stream_event_seal_secret` | Required unless generation is explicitly enabled. Recommended: 128 random hexadecimal characters. |
+| `stream_generate_missing_secrets` | Generate missing application secrets once (default: `false`); persist them root-only and reuse them on later runs. |
+| `stream_version` | Stream version (default `2.1.10`, override via the `STREAM_VERSION` environment variable) |
+| `stream_pkg_uri` / `stream_pkg_checksum` | Stream RPM URL and SHA-256. Override the version, URI and checksum together. |
 | `stream_repository_username` | Username to authenticate to the Evertrust repository |
 | `stream_repository_password` | Password to authenticate to the Evertrust repository |
 | `stream_tinkey_version` | Tinkey version (e.g., `1.12.0.1`) |
-| `stream_tinkey_pkg_uri` | URL where you store the Tinkey RPM (check architecture: x86_64 or aarch64) |
+| `stream_tinkey_pkg_uri` / `stream_tinkey_pkg_checksum` | Tinkey RPM URL and SHA-256. Override them together with its version. |
 | `stream_licence_src_path` | Path to your Stream license on your control machine |
 | `stream_mongodb_username` | MongoDB user pre-created on your MongoDB instance |
 | `stream_mongodb_password` | Password of the MongoDB user |
@@ -89,6 +93,7 @@ The following table regroups the data that you have to provide the Ansible role 
 | `stream_akka_artery_port` | Port for Akka cluster communication (default: 17355) |
 | `stream_internal_api_port` | Port for internal API (default: 9000) |
 | `stream_configure_firewall` | Set to `false` to skip firewall configuration (default: `true`) |
+| `stream_firewall_cluster_sources` | Explicit HA node IPs/CIDRs; facts are used when empty. Required if facts cannot provide routable addresses. |
 | `stream_extra_allowed_hosts` | Additional hosts allowed in Play filter, e.g. load balancer hostname (default: `[]`) |
 
 ### Tinkey / KMS Variables
@@ -140,6 +145,7 @@ This role is composed of the following steps played in order:
 
 The download and install of the necessary packages to run Stream, including:
 - System dependencies (wget, nginx, postfix, firewalld, epel-release)
+- Java 17 runtime (`java-17-openjdk-headless`): the Stream RPM does not declare a Java dependency, but Stream and Tinkey both run on the system JVM
 - Stream RPM package
 - Tinkey RPM package (used for AES256 keyset encryption)
 - MongoDB shell (mongosh)
@@ -147,7 +153,7 @@ The download and install of the necessary packages to run Stream, including:
 
 ### 2. Certificate Generation
 
-The generation of certificates for Nginx if you didn't configure the variables `stream_csr`, `stream_pem`, `stream_key`, and `stream_chain_pem`. If you did, this step copies the content of these variables to provide your web server.
+Nginx generates a self-signed certificate by default. To supply an existing certificate, set `stream_generate_default_cert: false` and provide the **PEM content** of `stream_key`, `stream_pem`, and `stream_chain_pem`; these are contents, not controller file paths. `stream_csr` is optional and retained only as an operator reference.
 
 By default (`stream_generate_default_cert: true`), the role automatically generates self-signed SSL/TLS certificates for Nginx with the following specifications:
 
@@ -156,6 +162,7 @@ By default (`stream_generate_default_cert: true`), the role automatically genera
 - **Certificate location**: `/etc/nginx/ssl/`
 - **Validity**: 365 days
 - **Subject fields**: Configurable via variables in `default_values.yml` (country, organization, OU, CN)
+- **SANs**: all node hostnames plus `stream_extra_allowed_hosts` (override with `stream_cert_san_hosts`)
 
 The generated files include:
 - `stream.key` - Private key
@@ -204,6 +211,7 @@ The provisioning of your Stream licence and the different configuration files ne
 
 Automatic configuration of firewalld to open necessary ports:
 - SSH (22) to prevent lockout
+- HTTP (80) for CRL, KRL, AIA, OCSP and TSA publication endpoints
 - HTTPS (443) for web access
 - Akka cluster ports (7626, 17355) for HA deployments only
 - Can be disabled by setting `stream_configure_firewall: false`
@@ -212,15 +220,25 @@ Automatic configuration of firewalld to open necessary ports:
 
 The start of adequate services:
 - Postfix service
-- Stream service
 - Nginx service (with configuration test)
+- Stream service
+
+### 7. Health Checks
+
+After the services start, the role verifies that the deployment is actually healthy (disable with `stream_healthcheck_enabled: false`):
+- Stream answers HTTP requests on the internal API port (`127.0.0.1:9000`)
+- In HA mode, the Pekko management readiness endpoint (`http://<node>:7626/ready`) reports the node as ready (MongoDB connectivity + cluster membership)
+- The full chain answers through nginx in HTTPS (`https://<node>/`)
+- The HTTP publication vhost answers directly on port 80 (`http://<node>/crls`; a fresh instance can validly return `404`)
+
+Retries and timeouts are tunable via `stream_healthcheck_retries`, `stream_healthcheck_delay` and `stream_healthcheck_timeout` in `default_values.yml`.
 
 ### Akka Cluster Split-Brain Resolver
 
 **IMPORTANT:** For High Availability deployments (2+ nodes), the role automatically configures Akka's split-brain resolver using a MongoDB-based lease-majority strategy:
 
 ```hocon
-akka.cluster.split-brain-resolver {
+pekko.cluster.split-brain-resolver {
     active-strategy = "lease-majority"
     lease-majority {
       lease-implementation = "lease.mongo"
@@ -346,7 +364,7 @@ Before running the playbook, verify:
 - [ ] Stream license file path is correct
 - [ ] Ansible and ansible.posix collection are installed
 - [ ] For RHEL 9: System is registered with subscription manager
-- [ ] Repository credentials are valid for both Stream and Tinkey RPMs
+- [ ] Repository credentials are valid for both Stream and Tinkey RPMs (same `EVERTRUST_REPO_USERNAME`/`EVERTRUST_REPO_PASSWORD` as the horizon role)
 
 ## Author Information
 

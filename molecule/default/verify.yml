@@ -41,6 +41,11 @@
         fail_msg: "Stream environment file does not exist"
         success_msg: "Stream environment file exists"
 
+    - name: Check Java runtime is available (required by Stream and Tinkey)
+      ansible.builtin.command: java -version
+      register: java_version
+      changed_when: false
+
     - name: Check Tinkey installation
       ansible.builtin.stat:
         path: /opt/evertrust/tinkey/bin/tinkey
@@ -111,6 +116,60 @@
         fail_msg: "Stream service is not running (State: {{ stream_service.status.ActiveState }}, SubState: {{ stream_service.status.SubState }})"
         success_msg: "Stream service is running"
 
+    - name: Healthcheck - Stream application answers on the internal API port
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:9000/"
+        status_code: [200, 301, 302, 303]
+        follow_redirects: none
+      register: app_health
+      until: app_health.status in [200, 301, 302, 303]
+      retries: 12
+      delay: 10
+
+    - name: Healthcheck - Cluster readiness endpoint reports ready (HA mode)
+      ansible.builtin.uri:
+        url: "http://{{ inventory_hostname }}:{{ stream_akka_discovery_port }}/ready"
+        status_code: 200
+      register: cluster_ready
+      until: cluster_ready.status == 200
+      retries: 12
+      delay: 10
+      when: stream_nodes | length > 1
+
+    - name: Healthcheck - Full chain through nginx answers in HTTPS
+      ansible.builtin.uri:
+        url: "https://{{ inventory_hostname }}/"
+        validate_certs: false
+        status_code: [200, 301, 302, 303]
+        follow_redirects: none
+      register: https_health
+      until: https_health.status in [200, 301, 302, 303]
+      retries: 6
+      delay: 10
+
+    # Stream publishes CRL, KRL, AIA, OCSP and TSA endpoints through the
+    # packaged HTTP vhost.  A 404 is valid on a fresh instance without a
+    # published CRL; it still proves that port 80 and the HTTP vhost respond.
+    - name: Healthcheck - HTTP publication vhost answers
+      ansible.builtin.uri:
+        url: "http://{{ inventory_hostname }}/crls"
+        status_code: [200, 404]
+        follow_redirects: none
+
+    - name: Healthcheck - Self-signed certificate carries the node SANs
+      ansible.builtin.command: openssl x509 -in /etc/nginx/ssl/stream.pem -noout -ext subjectAltName
+      register: cert_san
+      changed_when: false
+      failed_when: false
+
+    - name: Assert the node hostname is in the certificate SANs
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in cert_san.stdout
+        fail_msg: "Node {{ inventory_hostname }} missing from certificate SANs: {{ cert_san.stdout }}"
+        success_msg: "Certificate SANs include {{ inventory_hostname }}"
+      when: cert_san.rc == 0
+
     - name: Check Nginx service status
       ansible.builtin.systemd:
         name: nginx
@@ -172,13 +231,13 @@
   tasks:
     - name: Wait for MongoDB to be ready
       ansible.builtin.wait_for:
-        host: mongodb-database
+        host: "{{ stream_mongodb_hostname }}"
         port: 27017
         timeout: 30
 
     - name: Test MongoDB connection with mongosh
       ansible.builtin.shell: |
-        mongosh "mongodb://admin:evertrust123@mongodb-database:27017/admin" --eval "db.adminCommand('ping')" --quiet
+        mongosh "mongodb://{{ stream_mongodb_username }}:{{ stream_mongodb_password }}@{{ stream_mongodb_hostname }}:27017/admin" --eval "db.adminCommand('ping')" --quiet
       register: mongodb_ping
       changed_when: false
       failed_when: false
